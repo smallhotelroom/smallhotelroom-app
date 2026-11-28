@@ -207,7 +207,7 @@ export function wildcardToRegExp(pattern) {
  * then "cancionesdejuan") followed by all remaining playlists alphabetically, and
  * sorts songs within each playlist alphabetically by band name then song name.
  */
-export function sortPlaylistsAndSongsAlphabetically(outDb) {
+export function sortPlaylistsAndSongsAlphabetically(db) {
     const playlists = queryObjects(db, 'SELECT id, name, search_norm FROM playlists;');
     if (playlists.length === 0) {
         return;
@@ -599,7 +599,7 @@ export function mergeDatabasesInPriorityOrder(SQL, sourceDbs, mergedId = 'merged
         }
     }
 
-    sortPlaylistsAndSongsAlphabetically(db);
+    sortPlaylistsAndSongsAlphabetically(outDb);
     outDb.run(INDEX_SQL);
     outDb.run(UPDATE_BANDS_HAS_CHORDS_SQL);
     populateDatabaseMeta(outDb, { layerId: mergedId, packName: mergedId });
