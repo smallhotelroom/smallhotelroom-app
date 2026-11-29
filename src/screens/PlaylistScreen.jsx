@@ -1,6 +1,6 @@
 /**
  * @file src/screens/PlaylistScreen.jsx
- * @version 2.10.0
+ * @version 2.10.1
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -25,7 +25,7 @@ import {
 } from '../shared/AppContext';
 import usePinchZoom from '../shared/usePinchZoom';
 
-export const __version__ = '2.10.0';
+export const __version__ = '2.10.1';
 
 const GRID_PAGE_SIZE = 80;
 const playlistGridScrollCache = new Map();
@@ -203,7 +203,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
 
             {playlistSearchVisible && (
                 <SearchBar
-                    placeholder="Search playlist (e.g. key:G, -capo, lyrics:...)..."
+                    placeholder="Song, or key:G, -capo, drop:2, lyrics:..."
                     value={playlistSearchStr}
                     onChange={setPlaylistSearchStr}
                     onClear={() => setPlaylistSearchStr('')}

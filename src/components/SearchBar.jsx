@@ -1,16 +1,15 @@
 /**
  * @file src/components/SearchBar.jsx
- * @version 1.2.0
+ * @version 1.2.1
  * Shared accent-insensitive multi-token search bar with 120ms input debounce
  * and optional `?` search-dork helper bar with tappable filter chips.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { HelpCircle, X } from 'lucide-react';
 
-export const __version__ = '1.2.0';
+export const __version__ = '1.2.1';
 
 const DORK_CHIPS = [
-    { insert: 'lyrics:', label: 'lyrics:' },
     { insert: 'key:', label: 'key:G' },
     { insert: 'capo', label: 'capo' },
     { insert: '-capo', label: '-capo' },
@@ -21,6 +20,7 @@ const DORK_CHIPS = [
     { insert: 'lang:', label: 'lang:es' },
     { insert: 'time:', label: 'time:3/4' },
     { insert: 'has:spotify', label: 'has:spotify' },
+    { insert: 'lyrics:', label: 'lyrics:' },
 ];
 
 export default function SearchBar({

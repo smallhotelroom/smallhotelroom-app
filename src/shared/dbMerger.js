@@ -1,10 +1,10 @@
 /**
  * @file src/shared/dbMerger.js
- * @version 1.13.0
+ * @version 1.14.0
  */
 import { hasCrawlerSongAndChords } from './crawlerTransposer.js';
 
-export const __version__ = '1.13.0';
+export const __version__ = '1.14.0';
 
 export const DB_SCHEMA_VERSION = '5';
 
@@ -38,6 +38,48 @@ export function tokenizeSearchQuery(queryStr) {
     const norm = normalizeSearchText(queryStr);
     return norm ? norm.split(' ').filter(Boolean) : [];
 }
+
+const NOTE_BASE_PC = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
+
+/**
+ * Parses a musical key (e.g. `G`, `Em`, `G#m`, `Ab`, `F#maj`) into its
+ * major-equivalent pitch class (0..11) so enharmonics and relative major/minor
+ * share the same key-signature index.
+ */
+function parseKeyToMajorPitchClass(rawVal) {
+    const str = String(rawVal || '').trim();
+    const match = str.match(/^([a-g])([#b]?)(m|min|minor|maj|major)?$/i);
+    if (!match) return null;
+
+    let pc = NOTE_BASE_PC[match[1].toLowerCase()];
+    if (match[2] === '#') pc += 1;
+    else if (match[2] === 'b') pc -= 1;
+
+    const qual = (match[3] || '').toLowerCase();
+    if (qual === 'm' || qual === 'min' || qual === 'minor') {
+        pc += 3; // Relative major is +3 semitones
+    }
+
+    return ((pc % 12) + 12) % 12;
+}
+
+const SONG_KEY_MAJOR_PC_SQL = `CASE LOWER(TRIM(COALESCE(songs.key, '')))
+    WHEN 'c' THEN 0 WHEN 'cmaj' THEN 0 WHEN 'b#' THEN 0 WHEN 'am' THEN 0 WHEN 'amin' THEN 0
+    WHEN 'c#' THEN 1 WHEN 'db' THEN 1 WHEN 'c#maj' THEN 1 WHEN 'dbmaj' THEN 1 WHEN 'a#m' THEN 1 WHEN 'bbm' THEN 1 WHEN 'a#min' THEN 1 WHEN 'bbmin' THEN 1
+    WHEN 'd' THEN 2 WHEN 'dmaj' THEN 2 WHEN 'bm' THEN 2 WHEN 'cbm' THEN 2 WHEN 'bmin' THEN 2
+    WHEN 'd#' THEN 3 WHEN 'eb' THEN 3 WHEN 'd#maj' THEN 3 WHEN 'ebmaj' THEN 3 WHEN 'cm' THEN 3 WHEN 'b#m' THEN 3 WHEN 'cmin' THEN 3
+    WHEN 'e' THEN 4 WHEN 'fb' THEN 4 WHEN 'emaj' THEN 4 WHEN 'c#m' THEN 4 WHEN 'dbm' THEN 4 WHEN 'c#min' THEN 4 WHEN 'dbmin' THEN 4
+    WHEN 'f' THEN 5 WHEN 'e#' THEN 5 WHEN 'fmaj' THEN 5 WHEN 'dm' THEN 5 WHEN 'dmin' THEN 5
+    WHEN 'f#' THEN 6 WHEN 'gb' THEN 6 WHEN 'f#maj' THEN 6 WHEN 'gbmaj' THEN 6 WHEN 'd#m' THEN 6 WHEN 'ebm' THEN 6 WHEN 'd#min' THEN 6 WHEN 'ebmin' THEN 6
+    WHEN 'g' THEN 7 WHEN 'gmaj' THEN 7 WHEN 'em' THEN 7 WHEN 'fbm' THEN 7 WHEN 'emin' THEN 7
+    WHEN 'g#' THEN 8 WHEN 'ab' THEN 8 WHEN 'g#maj' THEN 8 WHEN 'abmaj' THEN 8 WHEN 'fm' THEN 8 WHEN 'e#m' THEN 8 WHEN 'fmin' THEN 8
+    WHEN 'a' THEN 9 WHEN 'amaj' THEN 9 WHEN 'f#m' THEN 9 WHEN 'gbm' THEN 9 WHEN 'f#min' THEN 9 WHEN 'gbmin' THEN 9
+    WHEN 'a#' THEN 10 WHEN 'bb' THEN 10 WHEN 'a#maj' THEN 10 WHEN 'bbmaj' THEN 10 WHEN 'gm' THEN 10 WHEN 'gmin' THEN 10
+    WHEN 'b' THEN 11 WHEN 'cb' THEN 11 WHEN 'bmaj' THEN 11 WHEN 'g#m' THEN 11 WHEN 'abm' THEN 11 WHEN 'g#min' THEN 11 WHEN 'abmin' THEN 11
+    ELSE NULL
+END`;
+
+const CONCERT_KEY_PC_SQL = `((((${SONG_KEY_MAJOR_PC_SQL}) + COALESCE(songs.capo, 0)) % 12) + 12) % 12`;
 
 function parseDorkDurationToSec(rawStr) {
     const str = String(rawStr || '').trim();
@@ -216,12 +258,22 @@ export function buildMultiTokenSearchClause(
             }
 
             if (key === 'key') {
-                clauses.push(
-                    negated
-                        ? "(songs.key IS NULL OR LOWER(TRIM(songs.key)) != LOWER(?))"
-                        : "(LOWER(TRIM(COALESCE(songs.key, ''))) = LOWER(?))"
-                );
-                params.push(rawVal);
+                const targetPc = parseKeyToMajorPitchClass(rawVal);
+                if (targetPc !== null) {
+                    clauses.push(
+                        negated
+                            ? `(${CONCERT_KEY_PC_SQL} IS NULL OR ${CONCERT_KEY_PC_SQL} != ?)`
+                            : `(${CONCERT_KEY_PC_SQL} = ?)`
+                    );
+                    params.push(targetPc);
+                } else {
+                    clauses.push(
+                        negated
+                            ? "(songs.key IS NULL OR LOWER(TRIM(songs.key)) != LOWER(?))"
+                            : "(LOWER(TRIM(COALESCE(songs.key, ''))) = LOWER(?))"
+                    );
+                    params.push(rawVal);
+                }
                 continue;
             }
 

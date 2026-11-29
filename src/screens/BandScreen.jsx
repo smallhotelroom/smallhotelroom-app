@@ -1,6 +1,6 @@
 /**
  * @file src/screens/BandScreen.jsx
- * @version 2.10.0
+ * @version 2.10.1
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -24,7 +24,7 @@ import {
 } from '../shared/AppContext';
 import usePinchZoom from '../shared/usePinchZoom';
 
-export const __version__ = '2.10.0';
+export const __version__ = '2.10.1';
 
 const bandScrollCache = new Map();
 
@@ -187,7 +187,7 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
 
             {bandSearchVisible && (
                 <SearchBar
-                    placeholder="Search in band (e.g. key:G, -capo, lyrics:...)..."
+                    placeholder="Song, or key:G, -capo, drop:2, lyrics:..."
                     value={bandSearchStr}
                     onChange={setBandSearchStr}
                     onClear={() => setBandSearchStr('')}
