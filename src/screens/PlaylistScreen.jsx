@@ -1,6 +1,6 @@
 /**
  * @file src/screens/PlaylistScreen.jsx
- * @version 2.9.0
+ * @version 2.10.0
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -25,7 +25,7 @@ import {
 } from '../shared/AppContext';
 import usePinchZoom from '../shared/usePinchZoom';
 
-export const __version__ = '2.9.0';
+export const __version__ = '2.10.0';
 
 const GRID_PAGE_SIZE = 80;
 const playlistGridScrollCache = new Map();
@@ -49,10 +49,9 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
     const [playlistSearchVisible, setPlaylistSearchVisible] = useState(false);
     const [playlistOrderStr, setPlaylistOrderStr] = useState('');
     const [playlistSearchStr, setPlaylistSearchStr] = useState('');
-    const [searchInLyrics, setSearchInLyrics] = useState(false);
 
     const isGridView = listViewMode === 'grid';
-    const scrollKey = `playlist|${selectedPlaylistId}|${listViewMode}|${playlistOrderStr}|${playlistSearchStr}|${searchInLyrics}|${hideCrawlerTabsEnabled}`;
+    const scrollKey = `playlist|${selectedPlaylistId}|${listViewMode}|${playlistOrderStr}|${playlistSearchStr}|${hideCrawlerTabsEnabled}`;
 
     const pinchHandlers = usePinchZoom(
         isGridView ? gridScale : listScale,
@@ -86,7 +85,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
         const { sqlCondition, params: searchParams } = buildMultiTokenSearchClause(
             playlistSearchStr,
             'songs.search_norm',
-            searchInLyrics
+            false
         );
         const hasChordsClause = hideCrawlerTabsEnabled ? ' AND songs.has_chords = 1' : '';
         const searchClause = sqlCondition ? ` AND (${sqlCondition})` : '';
@@ -99,7 +98,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
                 setPlaylistSongs(data.rows._array);
             })
             .catch((err) => console.error(err));
-    }, [selectedPlaylistId, playlistOrderStr, playlistSearchStr, searchInLyrics, hideCrawlerTabsEnabled, scrollKey]);
+    }, [selectedPlaylistId, playlistOrderStr, playlistSearchStr, hideCrawlerTabsEnabled, scrollKey]);
 
     useEffect(() => {
         if (!isGridView || !gridScrollRef.current || playlistSongs.length === 0) {
@@ -204,17 +203,11 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
 
             {playlistSearchVisible && (
                 <SearchBar
-                    placeholder={
-                        searchInLyrics
-                            ? 'Search playlist or lyrics...'
-                            : 'Search in playlist (e.g. cancionesdejuan)...'
-                    }
+                    placeholder="Search playlist (e.g. key:G, -capo, lyrics:...)..."
                     value={playlistSearchStr}
                     onChange={setPlaylistSearchStr}
                     onClear={() => setPlaylistSearchStr('')}
-                    showLyricsToggle={true}
-                    searchInLyrics={searchInLyrics}
-                    onToggleLyrics={() => setSearchInLyrics((prev) => !prev)}
+                    showDorksHelp={true}
                 />
             )}
 

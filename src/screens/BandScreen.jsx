@@ -1,6 +1,6 @@
 /**
  * @file src/screens/BandScreen.jsx
- * @version 2.9.0
+ * @version 2.10.0
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -24,7 +24,7 @@ import {
 } from '../shared/AppContext';
 import usePinchZoom from '../shared/usePinchZoom';
 
-export const __version__ = '2.9.0';
+export const __version__ = '2.10.0';
 
 const bandScrollCache = new Map();
 
@@ -48,11 +48,10 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
     const [bandSearchVisible, setBandSearchVisible] = useState(false);
     const [bandOrderStr, setBandOrderStr] = useState('');
     const [bandSearchStr, setBandSearchStr] = useState('');
-    const [searchInLyrics, setSearchInLyrics] = useState(false);
 
     const isGridView = listViewMode === 'grid';
     const scrollRef = useRef(null);
-    const scrollKey = `band|${selectedBandId}|${listViewMode}|${bandOrderStr}|${bandSearchStr}|${searchInLyrics}|${hideCrawlerTabsEnabled}`;
+    const scrollKey = `band|${selectedBandId}|${listViewMode}|${bandOrderStr}|${bandSearchStr}|${hideCrawlerTabsEnabled}`;
 
     const pinchHandlers = usePinchZoom(
         isGridView ? gridScale : listScale,
@@ -75,7 +74,7 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
         const { sqlCondition, params: searchParams } = buildMultiTokenSearchClause(
             bandSearchStr,
             'songs.search_norm',
-            searchInLyrics
+            false
         );
         const hasChordsClause = hideCrawlerTabsEnabled ? ' AND songs.has_chords = 1' : '';
         const searchClause = sqlCondition ? ` AND (${sqlCondition})` : '';
@@ -95,7 +94,7 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
                 setBandFeaturing(data.rows._array);
             })
             .catch((err) => console.error(err));
-    }, [selectedBandId, bandOrderStr, bandSearchStr, searchInLyrics, hideCrawlerTabsEnabled]);
+    }, [selectedBandId, bandOrderStr, bandSearchStr, hideCrawlerTabsEnabled]);
 
     useEffect(() => {
         if (!scrollRef.current || (bandSongs.length === 0 && bandFeaturing.length === 0)) {
@@ -188,15 +187,11 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
 
             {bandSearchVisible && (
                 <SearchBar
-                    placeholder={
-                        searchInLyrics ? 'Search in band or lyrics...' : 'Search in band...'
-                    }
+                    placeholder="Search in band (e.g. key:G, -capo, lyrics:...)..."
                     value={bandSearchStr}
                     onChange={setBandSearchStr}
                     onClear={() => setBandSearchStr('')}
-                    showLyricsToggle={true}
-                    searchInLyrics={searchInLyrics}
-                    onToggleLyrics={() => setSearchInLyrics((prev) => !prev)}
+                    showDorksHelp={true}
                 />
             )}
 

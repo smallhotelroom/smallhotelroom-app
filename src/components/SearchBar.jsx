@@ -1,22 +1,38 @@
 /**
  * @file src/components/SearchBar.jsx
- * @version 1.1.0
- * Shared accent-insensitive multi-token search bar with 120ms input debounce and '+ Lyrics' toggle pill.
+ * @version 1.2.0
+ * Shared accent-insensitive multi-token search bar with 120ms input debounce
+ * and optional `?` search-dork helper bar with tappable filter chips.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { HelpCircle, X } from 'lucide-react';
 
-export const __version__ = '1.1.0';
+export const __version__ = '1.2.0';
+
+const DORK_CHIPS = [
+    { insert: 'lyrics:', label: 'lyrics:' },
+    { insert: 'key:', label: 'key:G' },
+    { insert: 'capo', label: 'capo' },
+    { insert: '-capo', label: '-capo' },
+    { insert: 'drop:', label: 'drop:2' },
+    { insert: 'bpm:', label: 'bpm:90-120' },
+    { insert: 'duration:<3:30', label: 'duration:<3:30' },
+    { insert: 'tuning', label: 'tuning' },
+    { insert: 'lang:', label: 'lang:es' },
+    { insert: 'time:', label: 'time:3/4' },
+    { insert: 'has:spotify', label: 'has:spotify' },
+];
 
 export default function SearchBar({
     value,
     onChange,
     onClear,
     placeholder = 'Search...',
-    showLyricsToggle = false,
-    searchInLyrics = false,
-    onToggleLyrics = null,
+    showDorksHelp = false,
 }) {
     const [localValue, setLocalValue] = useState(value);
+    const [helpOpen, setHelpOpen] = useState(false);
+    const inputRef = useRef(null);
 
     useEffect(() => {
         setLocalValue(value);
@@ -44,42 +60,97 @@ export default function SearchBar({
         } else {
             onChange('');
         }
+        if (inputRef.current) {
+            inputRef.current.focus();
+        }
+    };
+
+    const handleInsertChip = (snippet) => {
+        const trimmed = localValue.trimEnd();
+        const next = trimmed ? `${trimmed} ${snippet}` : snippet;
+        setLocalValue(next);
+        onChange(next);
+        if (inputRef.current) {
+            inputRef.current.focus();
+        }
     };
 
     return (
-        <div className="search-bar" style={{ gap: 8 }}>
-            <input
-                className="search-input"
-                autoFocus
-                placeholder={placeholder}
-                value={localValue}
-                onChange={(e) => setLocalValue(e.target.value)}
-            />
-            {showLyricsToggle && onToggleLyrics && (
+        <div style={{ flexShrink: 0 }}>
+            <div className="search-bar" style={{ gap: 6 }}>
+                <input
+                    ref={inputRef}
+                    className="search-input"
+                    autoFocus
+                    placeholder={placeholder}
+                    value={localValue}
+                    onChange={(e) => setLocalValue(e.target.value)}
+                />
+                {showDorksHelp && (
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        title="Search filters & operators"
+                        aria-label="Search filters"
+                        onClick={() => setHelpOpen((prev) => !prev)}
+                        style={{
+                            color: helpOpen
+                                ? 'var(--accent-color)'
+                                : 'var(--text-secondary)',
+                        }}>
+                        <HelpCircle size={18} />
+                    </button>
+                )}
                 <button
                     type="button"
-                    onClick={onToggleLyrics}
-                    title="Also search inside song lyrics"
-                    style={{
-                        padding: '4px 9px',
-                        fontSize: '0.76rem',
-                        fontWeight: 700,
-                        borderRadius: 999,
-                        border: searchInLyrics
-                            ? '1px solid #2563eb'
-                            : '1px solid var(--border-color)',
-                        backgroundColor: searchInLyrics ? '#2563eb' : 'transparent',
-                        color: searchInLyrics ? '#ffffff' : 'var(--text-secondary)',
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                        flexShrink: 0,
-                    }}>
-                    + Lyrics
+                    className="icon-btn"
+                    title="Clear search"
+                    aria-label="Clear search"
+                    onClick={handleClear}>
+                    <X size={18} />
                 </button>
+            </div>
+
+            {showDorksHelp && helpOpen && (
+                <div
+                    style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '8px 12px',
+                        borderBottom: '1px solid var(--border-color)',
+                        background: 'var(--bg-surface)',
+                        fontSize: '0.74rem',
+                    }}>
+                    <span
+                        style={{
+                            color: 'var(--text-secondary)',
+                            fontWeight: 600,
+                            marginRight: 2,
+                        }}>
+                        Filters (prefix - to exclude):
+                    </span>
+                    {DORK_CHIPS.map((chip) => (
+                        <button
+                            key={chip.label}
+                            type="button"
+                            onClick={() => handleInsertChip(chip.insert)}
+                            style={{
+                                padding: '3px 8px',
+                                borderRadius: 999,
+                                border: '1px solid var(--border-color)',
+                                background: 'var(--bg-primary)',
+                                color: 'var(--text-primary)',
+                                fontWeight: 700,
+                                fontSize: '0.72rem',
+                                cursor: 'pointer',
+                            }}>
+                            {chip.label}
+                        </button>
+                    ))}
+                </div>
             )}
-            <button className="icon-btn" title="Clear search" onClick={handleClear}>
-                x
-            </button>
         </div>
     );
 }

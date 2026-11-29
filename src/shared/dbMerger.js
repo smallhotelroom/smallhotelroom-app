@@ -1,10 +1,10 @@
 /**
  * @file src/shared/dbMerger.js
- * @version 1.12.0
+ * @version 1.13.0
  */
 import { hasCrawlerSongAndChords } from './crawlerTransposer.js';
 
-export const __version__ = '1.12.0';
+export const __version__ = '1.13.0';
 
 export const DB_SCHEMA_VERSION = '5';
 
@@ -39,41 +39,315 @@ export function tokenizeSearchQuery(queryStr) {
     return norm ? norm.split(' ').filter(Boolean) : [];
 }
 
+function parseDorkDurationToSec(rawStr) {
+    const str = String(rawStr || '').trim();
+    if (!str) return null;
+    if (/^\d+$/.test(str)) return parseInt(str, 10);
+    const parts = str.split(':');
+    if (parts.length === 2 && /^\d+$/.test(parts[0]) && /^\d{1,2}$/.test(parts[1])) {
+        return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+    }
+    if (
+        parts.length === 3 &&
+        /^\d+$/.test(parts[0]) &&
+        /^\d{1,2}$/.test(parts[1]) &&
+        /^\d{1,2}$/.test(parts[2])
+    ) {
+        return (
+            parseInt(parts[0], 10) * 3600 +
+            parseInt(parts[1], 10) * 60 +
+            parseInt(parts[2], 10)
+        );
+    }
+    return null;
+}
+
+function buildNumericFilterSql(columnSql, rawVal, parseNum, negated) {
+    const val = String(rawVal || '').trim();
+    if (!val) return null;
+
+    const rangeMatch = val.match(/^([0-9:]+)-([0-9:]+)$/);
+    if (rangeMatch) {
+        const lo = parseNum(rangeMatch[1]);
+        const hi = parseNum(rangeMatch[2]);
+        if (lo !== null && hi !== null) {
+            const minV = Math.min(lo, hi);
+            const maxV = Math.max(lo, hi);
+            return negated
+                ? {
+                      sql: `(${columnSql} IS NULL OR ${columnSql} < ? OR ${columnSql} > ?)`,
+                      params: [minV, maxV],
+                  }
+                : {
+                      sql: `(${columnSql} >= ? AND ${columnSql} <= ?)`,
+                      params: [minV, maxV],
+                  };
+        }
+    }
+
+    const cmpMatch = val.match(/^(>=|<=|>|<|=)?([0-9:]+)$/);
+    if (cmpMatch) {
+        const op = cmpMatch[1] || '=';
+        const num = parseNum(cmpMatch[2]);
+        if (num !== null) {
+            return negated
+                ? {
+                      sql: `(${columnSql} IS NULL OR NOT (${columnSql} ${op} ?))`,
+                      params: [num],
+                  }
+                : {
+                      sql: `(${columnSql} ${op} ?)`,
+                      params: [num],
+                  };
+        }
+    }
+
+    return null;
+}
+
 /**
- * Builds a parameterized SQL condition and params array for multi-token accent- & apostrophe-free search.
+ * Tokenizes a raw search string supporting Google-dork syntax:
+ * - optional space after colon (`key: G` -> `key:G`)
+ * - quoted phrases (`lyrics:"small room"`, `"hotel room"`)
+ * - leading `-` negation (`-capo`, `-key:G`, `-remix`)
+ */
+function parseSearchDorkTokens(rawQuery) {
+    const prepped = String(rawQuery || '')
+        .trim()
+        .replace(/(^|\s)(-?[a-zA-Z_]+):[ \t]+(?=\S)/g, '$1$2:');
+
+    const tokens = [];
+    const regex = /(-?[a-zA-Z_]+:"[^"]*"|-?"[^"]*"|\S+)/g;
+    let match;
+    while ((match = regex.exec(prepped)) !== null) {
+        tokens.push(match[1]);
+    }
+    return tokens;
+}
+
+/**
+ * Builds a parameterized SQL condition and params array for multi-token accent- &
+ * apostrophe-free search with Google-dork operators when querying `songs.search_norm`.
  */
 export function buildMultiTokenSearchClause(
     rawQuery,
     normColumn = 'songs.search_norm',
     includeLyrics = false
 ) {
-    const normTokens = tokenizeSearchQuery(rawQuery);
-    if (normTokens.length === 0) {
+    const rawTokens = parseSearchDorkTokens(rawQuery);
+    if (rawTokens.length === 0) {
         return { sqlCondition: '', params: [] };
     }
 
-    const rawTokens = String(rawQuery || '')
-        .toLowerCase()
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
-
+    const isSongsSearch = normColumn.startsWith('songs.');
     const clauses = [];
     const params = [];
 
-    for (let i = 0; i < normTokens.length; i++) {
-        const normLike = `%${normTokens[i]}%`;
-        const rawLike = `%${rawTokens[i] || normTokens[i]}%`;
+    const pushTextClause = (rawWord, negated, forceLyrics = false) => {
+        const cleaned = rawWord.replace(/^"|"$/g, '');
+        const norm = normalizeSearchText(cleaned);
+        const rawLower = cleaned.toLowerCase().trim();
+        if (!norm && !rawLower) return;
 
-        if (includeLyrics) {
-            clauses.push(
-                `(${normColumn} LIKE ? OR REPLACE(LOWER(songs.contents), '''', '') LIKE ? OR LOWER(songs.contents) LIKE ?)`
-            );
-            params.push(normLike, normLike, rawLike);
+        const normLike = `%${norm}%`;
+        const rawLike = `%${rawLower || norm}%`;
+
+        if (isSongsSearch && (forceLyrics || includeLyrics)) {
+            const expr = forceLyrics
+                ? `(REPLACE(LOWER(COALESCE(songs.contents, '')), '''', '') LIKE ? OR LOWER(COALESCE(songs.contents, '')) LIKE ?)`
+                : `(${normColumn} LIKE ? OR REPLACE(LOWER(COALESCE(songs.contents, '')), '''', '') LIKE ? OR LOWER(COALESCE(songs.contents, '')) LIKE ?)`;
+            clauses.push(negated ? `NOT ${expr}` : expr);
+            if (forceLyrics) {
+                params.push(normLike, rawLike);
+            } else {
+                params.push(normLike, normLike, rawLike);
+            }
         } else {
-            clauses.push(`(${normColumn} LIKE ?)`);
+            clauses.push(
+                negated ? `COALESCE(${normColumn}, '') NOT LIKE ?` : `(${normColumn} LIKE ?)`
+            );
             params.push(normLike);
         }
+    };
+
+    for (const rawTok of rawTokens) {
+        const negated = rawTok.startsWith('-') && rawTok.length > 1;
+        const body = negated ? rawTok.slice(1) : rawTok;
+        const bodyLower = body.toLowerCase();
+
+        // Bare song flag dorks (no colon): capo, drop, tuning
+        if (isSongsSearch && !body.includes(':')) {
+            if (bodyLower === 'capo') {
+                clauses.push(
+                    negated ? '(COALESCE(songs.capo, 0) <= 0)' : '(COALESCE(songs.capo, 0) > 0)'
+                );
+                continue;
+            }
+            if (bodyLower === 'drop') {
+                clauses.push(
+                    negated ? '(COALESCE(songs.capo, 0) >= 0)' : '(COALESCE(songs.capo, 0) < 0)'
+                );
+                continue;
+            }
+            if (bodyLower === 'tuning') {
+                clauses.push(
+                    negated
+                        ? "(songs.tuning IS NULL OR TRIM(songs.tuning) = '')"
+                        : "(songs.tuning IS NOT NULL AND TRIM(songs.tuning) != '')"
+                );
+                continue;
+            }
+        }
+
+        // Key:Value song dorks
+        const colonIdx = body.indexOf(':');
+        if (isSongsSearch && colonIdx > 0) {
+            const key = body.slice(0, colonIdx).toLowerCase();
+            const rawVal = body.slice(colonIdx + 1).replace(/^"|"$/g, '').trim();
+
+            // Ignore incomplete dork while user is still typing (e.g. "key:")
+            if (!rawVal) {
+                continue;
+            }
+
+            if (key === 'lyrics' || key === 'lyric' || key === 'l') {
+                pushTextClause(rawVal, negated, true);
+                continue;
+            }
+
+            if (key === 'key') {
+                clauses.push(
+                    negated
+                        ? "(songs.key IS NULL OR LOWER(TRIM(songs.key)) != LOWER(?))"
+                        : "(LOWER(TRIM(COALESCE(songs.key, ''))) = LOWER(?))"
+                );
+                params.push(rawVal);
+                continue;
+            }
+
+            if (key === 'capo') {
+                const filter = buildNumericFilterSql(
+                    'songs.capo',
+                    rawVal,
+                    (s) => (/^\d+$/.test(s) ? parseInt(s, 10) : null),
+                    negated
+                );
+                if (filter) {
+                    clauses.push(filter.sql);
+                    params.push(...filter.params);
+                    continue;
+                }
+            }
+
+            if (key === 'drop') {
+                const filter = buildNumericFilterSql(
+                    '(-songs.capo)',
+                    rawVal,
+                    (s) => (/^\d+$/.test(s) ? parseInt(s, 10) : null),
+                    negated
+                );
+                if (filter) {
+                    clauses.push(filter.sql);
+                    params.push(...filter.params);
+                    continue;
+                }
+            }
+
+            if (key === 'bpm') {
+                const filter = buildNumericFilterSql(
+                    'songs.bpm',
+                    rawVal,
+                    (s) => (/^\d+$/.test(s) ? parseInt(s, 10) : null),
+                    negated
+                );
+                if (filter) {
+                    clauses.push(filter.sql);
+                    params.push(...filter.params);
+                    continue;
+                }
+            }
+
+            if (key === 'duration' || key === 'dur') {
+                const filter = buildNumericFilterSql(
+                    'songs.duration',
+                    rawVal,
+                    parseDorkDurationToSec,
+                    negated
+                );
+                if (filter) {
+                    clauses.push(filter.sql);
+                    params.push(...filter.params);
+                    continue;
+                }
+            }
+
+            if (key === 'tuning') {
+                const likeVal = `%${rawVal.toLowerCase()}%`;
+                clauses.push(
+                    negated
+                        ? "(songs.tuning IS NULL OR LOWER(songs.tuning) NOT LIKE ?)"
+                        : "(LOWER(COALESCE(songs.tuning, '')) LIKE ?)"
+                );
+                params.push(likeVal);
+                continue;
+            }
+
+            if (key === 'lang') {
+                const likeVal = `%${rawVal.toLowerCase()}%`;
+                clauses.push(
+                    negated
+                        ? "(songs.lang IS NULL OR LOWER(songs.lang) NOT LIKE ?)"
+                        : "(LOWER(COALESCE(songs.lang, '')) LIKE ?)"
+                );
+                params.push(likeVal);
+                continue;
+            }
+
+            if (key === 'time' || key === 'sig') {
+                clauses.push(
+                    negated
+                        ? "(songs.time_signature IS NULL OR LOWER(TRIM(songs.time_signature)) != LOWER(?))"
+                        : "(LOWER(TRIM(COALESCE(songs.time_signature, ''))) = LOWER(?))"
+                );
+                params.push(rawVal);
+                continue;
+            }
+
+            if (key === 'album' || key === 'author' || key === 'writer') {
+                const likeVal = `%${rawVal.toLowerCase()}%`;
+                clauses.push(
+                    negated
+                        ? `(songs.${key} IS NULL OR LOWER(songs.${key}) NOT LIKE ?)`
+                        : `(LOWER(COALESCE(songs.${key}, '')) LIKE ?)`
+                );
+                params.push(likeVal);
+                continue;
+            }
+
+            if (key === 'has') {
+                const target = rawVal.toLowerCase();
+                const presenceMap = {
+                    spotify: "(songs.spotify IS NOT NULL AND TRIM(songs.spotify) != '')",
+                    youtube: "(songs.youtube IS NOT NULL AND TRIM(songs.youtube) != '')",
+                    chords: '(COALESCE(songs.has_chords, 0) = 1)',
+                    tuning: "(songs.tuning IS NOT NULL AND TRIM(songs.tuning) != '')",
+                    capo: '(COALESCE(songs.capo, 0) > 0)',
+                    drop: '(COALESCE(songs.capo, 0) < 0)',
+                    bpm: '(songs.bpm IS NOT NULL AND songs.bpm > 0)',
+                    duration: '(songs.duration IS NOT NULL AND songs.duration > 0)',
+                    key: "(songs.key IS NOT NULL AND TRIM(songs.key) != '')",
+                };
+                if (presenceMap[target]) {
+                    clauses.push(
+                        negated ? `(NOT ${presenceMap[target]})` : presenceMap[target]
+                    );
+                    continue;
+                }
+            }
+        }
+
+        // Default plain-text token
+        pushTextClause(body, negated, false);
     }
 
     return {

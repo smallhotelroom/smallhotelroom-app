@@ -1,10 +1,11 @@
 /**
  * @file src/screens/HomeScreen.jsx
- * @version 3.12.0
+ * @version 3.13.0
  * Canonical SHR HomeScreen layout:
  * 1) Header: Left { Menu (3 bars -> Settings), SHR } | Right { Metronome, Tuner, DarkMode, Search, MoreVertical (3 dots) }
  * 2) Top Tab Bar: PLAYLISTS | BANDS | SONGS + far-right global List/Grid toggle (tap icon or active tab to toggle)
  * 3) Infinite scroll list/grid + Persistent per-mode pinch-to-zoom + Contextual 3-dots Sort Order Modal + Pixel-perfect scroll restoration
+ * 4) Shared SearchBar with Google-dork filter chips on the Songs tab (lyrics searched via `lyrics:`)
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -15,8 +16,8 @@ import {
     MoreVertical,
     Search,
     Sun,
-    X,
 } from 'lucide-react';
+import SearchBar from '../components/SearchBar';
 import executeQuery from '../shared/database';
 import { buildMultiTokenSearchClause } from '../shared/dbMerger';
 import {
@@ -32,7 +33,7 @@ import {
     subscribeMetronomeState,
 } from '../shared/audioEngine';
 
-export const __version__ = '3.12.0';
+export const __version__ = '3.13.0';
 
 const PAGE_SIZE = 80;
 const homeScrollCache = new Map();
@@ -186,7 +187,7 @@ export default function HomeScreen({ onNavigate }) {
                         buildMultiTokenSearchClause(
                             homeSearchStr,
                             'songs.search_norm',
-                            true
+                            false
                         );
                     const conditions = [];
                     if (hideCrawlerTabsEnabled) {
@@ -413,24 +414,17 @@ export default function HomeScreen({ onNavigate }) {
             </header>
 
             {homeSearchVisible && (
-                <div className="search-bar-container">
-                    <input
-                        type="text"
-                        className="search-input"
-                        placeholder={`Search ${currentTab.toLowerCase()}...`}
-                        value={homeSearchStr}
-                        autoFocus
-                        onChange={(e) => setHomeSearchStr(e.target.value)}
-                    />
-                    {homeSearchStr && (
-                        <button
-                            className="icon-btn"
-                            title="Clear search"
-                            onClick={() => setHomeSearchStr('')}>
-                            <X size={18} />
-                        </button>
-                    )}
-                </div>
+                <SearchBar
+                    placeholder={
+                        currentTab === 'Songs'
+                            ? 'Search songs (e.g. key:G, -capo, lyrics:...)...'
+                            : `Search ${currentTab.toLowerCase()}...`
+                    }
+                    value={homeSearchStr}
+                    onChange={setHomeSearchStr}
+                    onClear={() => setHomeSearchStr('')}
+                    showDorksHelp={currentTab === 'Songs'}
+                />
             )}
 
             <nav
