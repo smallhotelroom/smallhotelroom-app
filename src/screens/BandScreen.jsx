@@ -187,7 +187,7 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
 
             {bandSearchVisible && (
                 <SearchBar
-                    placeholder="Song, or key:G, -capo, drop:2, lyrics:..."
+                    placeholder="Song (or key:G, -capo, drop:2, lyrics:...)"
                     value={bandSearchStr}
                     onChange={setBandSearchStr}
                     onClear={() => setBandSearchStr('')}

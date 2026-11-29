@@ -417,7 +417,7 @@ export default function HomeScreen({ onNavigate }) {
                 <SearchBar
                     placeholder={
                         currentTab === 'Songs'
-                            ? 'Song, or key:G, -capo, drop:2, lyrics:...'
+                            ? 'Song (or key:G, -capo, drop:2, lyrics:...)'
                             : `Search ${currentTab.toLowerCase()}...`
                     }
                     value={homeSearchStr}

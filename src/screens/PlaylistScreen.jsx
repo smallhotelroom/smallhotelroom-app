@@ -203,7 +203,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
 
             {playlistSearchVisible && (
                 <SearchBar
-                    placeholder="Song, or key:G, -capo, drop:2, lyrics:..."
+                    placeholder="Song (or key:G, -capo, drop:2, lyrics:...)"
                     value={playlistSearchStr}
                     onChange={setPlaylistSearchStr}
                     onClear={() => setPlaylistSearchStr('')}
