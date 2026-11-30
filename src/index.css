@@ -1,5 +1,5 @@
 /* File: src/index.css */
-/* Version: 2.9.0 */
+/* Version: 2.10.0 */
 :root {
   --bg-surface: #ffffff;
   --bg-primary: #f2f2f2;
@@ -347,6 +347,18 @@ html, body, #root {
   }
   .song-lyrics-portrait-pad {
     padding-bottom: 15px !important;
+  }
+}
+
+/* Mobile landscape sidebars (camera cutout + nav bar move to left/right edges, like WhatsApp/Telegram) */
+@media (orientation: landscape) and (max-height: 600px) {
+  [data-top-space="true"] body {
+    padding-left: max(env(safe-area-inset-left, 0px), 44px);
+    padding-right: max(env(safe-area-inset-right, 0px), 44px);
+    background-color: var(--status-bar-bg);
+  }
+  [data-top-space="true"] .app-shell::before {
+    height: env(safe-area-inset-top, 0px);
   }
 }
 

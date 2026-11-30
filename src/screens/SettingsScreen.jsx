@@ -1,6 +1,6 @@
 /**
  * @file src/screens/SettingsScreen.jsx
- * @version 3.13.0
+ * @version 3.13.1
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -26,7 +26,7 @@ import { APP_DEFAULTS, AppContext } from '../shared/AppContext';
 import { COLOR_THEMES } from '../shared/songSchema.js';
 import pkg from '../../package.json';
 
-export const __version__ = '3.13.0';
+export const __version__ = '3.13.1';
 
 export const FREEZE_CHORDS_STORAGE_KEY = 'shr_freeze_chords';
 export const HIDE_CRAWLER_TABS_STORAGE_KEY = 'shr_hide_crawler_tabs';
@@ -484,7 +484,7 @@ export default function SettingsScreen({ onBack }) {
                     </button>
                 </div>
 
-                {/* Merged Top & Bottom System Bars Space + Song Gradient Toggle */}
+                {/* System Bars Space Toggle (Portrait top/bottom + Landscape sides) */}
                 <div
                     style={{
                         display: 'flex',
@@ -494,11 +494,11 @@ export default function SettingsScreen({ onBack }) {
                         borderBottom: '1px solid var(--border-color)',
                     }}>
                     <div>
-                        <strong>Top &amp; Bottom System Bars Space</strong>
+                        <strong>System Bars Space</strong>
                         <div style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
                             {topSpaceEnabled
-                                ? 'Enabled (top/bottom bars + song bottom fade)'
-                                : 'Disabled (full-height screen edges)'}
+                                ? 'Enabled (top/bottom bars in portrait, side bars in landscape)'
+                                : 'Disabled (full-bleed screen edges)'}
                         </div>
                     </div>
                     <button
