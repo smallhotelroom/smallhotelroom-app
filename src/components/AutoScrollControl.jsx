@@ -1,16 +1,19 @@
 /**
  * @file src/components/AutoScrollControl.jsx
- * @version 1.1.0
+ * @version 1.2.0
  * Self-contained 60fps Auto-Scroll header pill and vertical speed popover for SongScreen.
  * Uses the song's `targetDurationSeconds` when provided, falling back to 3:30 (210s).
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
 import { APP_DEFAULTS } from '../shared/AppContext';
 
-export const __version__ = '1.1.0';
+export const __version__ = '1.2.0';
 
 const SCROLL_SPEED_STORAGE_KEY = 'shr_scroll_speed';
+const MIN_SCROLL_SPEED = 0.1;
+const MAX_SCROLL_SPEED = 3.0;
+const DOUBLE_TAP_DELAY_MS = 320;
 const DEFAULT_TARGET_DURATION_SECONDS =
     APP_DEFAULTS.scroll_target_duration_seconds || 210; // 3 minutes 30 seconds at 1.0x
 
@@ -23,10 +26,14 @@ export default function AutoScrollControl({
     const [autoScrollActive, setAutoScrollActive] = useState(false);
     const [scrollSpeed, setScrollSpeed] = useState(() => {
         const saved = parseFloat(localStorage.getItem(SCROLL_SPEED_STORAGE_KEY));
-        return !Number.isNaN(saved) && saved >= 0.0 && saved <= 3.0
+        return !Number.isNaN(saved) &&
+            saved >= MIN_SCROLL_SPEED &&
+            saved <= MAX_SCROLL_SPEED
             ? saved
             : APP_DEFAULTS.default_scroll_speed ?? 1.0;
     });
+
+    const tapMetaRef = useRef({ lastTapTime: 0, startX: 0, startY: 0 });
 
     const effectiveDurationSeconds =
         Number(targetDurationSeconds) > 0
@@ -34,9 +41,34 @@ export default function AutoScrollControl({
             : DEFAULT_TARGET_DURATION_SECONDS;
 
     const updateScrollSpeed = (nextVal) => {
-        const clamped = Math.max(0.0, Math.min(3.0, Math.round(nextVal * 10) / 10));
+        const clamped = Math.max(
+            MIN_SCROLL_SPEED,
+            Math.min(MAX_SCROLL_SPEED, Math.round(nextVal * 10) / 10)
+        );
         setScrollSpeed(clamped);
         localStorage.setItem(SCROLL_SPEED_STORAGE_KEY, String(clamped));
+    };
+
+    const handleResetTouchStart = (e) => {
+        if (e.touches.length !== 1) return;
+        tapMetaRef.current.startX = e.touches[0].clientX;
+        tapMetaRef.current.startY = e.touches[0].clientY;
+    };
+
+    const handleResetTouchEnd = (e) => {
+        if (e.changedTouches.length !== 1) return;
+        const dx = Math.abs(e.changedTouches[0].clientX - tapMetaRef.current.startX);
+        const dy = Math.abs(e.changedTouches[0].clientY - tapMetaRef.current.startY);
+        if (dx > 12 || dy > 12) return; // Ignore slider drags
+
+        const now = Date.now();
+        if (now - tapMetaRef.current.lastTapTime <= DOUBLE_TAP_DELAY_MS) {
+            tapMetaRef.current.lastTapTime = 0;
+            e.preventDefault();
+            updateScrollSpeed(1.0);
+        } else {
+            tapMetaRef.current.lastTapTime = now;
+        }
     };
 
     const handleTogglePlay = () => {
@@ -118,12 +150,14 @@ export default function AutoScrollControl({
                     <div
                         className="autoscroll-vertical-slider-wrap"
                         onDoubleClick={() => updateScrollSpeed(1.0)}
-                        title="Double-click to reset to 1.0x">
+                        onTouchStart={handleResetTouchStart}
+                        onTouchEnd={handleResetTouchEnd}
+                        title="Double-tap to reset to 1.0x">
                         <input
                             type="range"
                             className="autoscroll-vertical-slider"
-                            min="0.0"
-                            max="3.0"
+                            min={MIN_SCROLL_SPEED}
+                            max={MAX_SCROLL_SPEED}
                             step="0.1"
                             value={scrollSpeed}
                             onChange={(e) =>
@@ -138,9 +172,12 @@ export default function AutoScrollControl({
                             fontSize: '0.82rem',
                             cursor: 'pointer',
                             userSelect: 'none',
+                            padding: '2px 4px',
                         }}
-                        title="Double-click to reset to 1.0x"
-                        onDoubleClick={() => updateScrollSpeed(1.0)}>
+                        title="Double-tap to reset to 1.0x"
+                        onDoubleClick={() => updateScrollSpeed(1.0)}
+                        onTouchStart={handleResetTouchStart}
+                        onTouchEnd={handleResetTouchEnd}>
                         {scrollSpeed.toFixed(1)}x
                     </span>
                     <button
