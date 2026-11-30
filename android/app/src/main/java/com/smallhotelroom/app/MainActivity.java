@@ -10,7 +10,6 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
 
-import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 
@@ -25,10 +24,9 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * @file android/app/src/main/java/com/smallhotelroom/app/MainActivity.java
- * @version 1.6.2
+ * @version 1.6.3
  * Streams incoming ACTION_VIEW ("Open with..."), ACTION_SEND ("Share to..."),
  * AND native Settings file-picker .db files via a 64 KB buffer so 170MB+ databases load effortlessly.
- * Explicitly enables Android Edge-to-Edge so the WebView handles system bar insets directly.
  */
 public class MainActivity extends BridgeActivity {
 
@@ -36,7 +34,6 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
 
         // Register native file picker launcher for the Settings screen button
