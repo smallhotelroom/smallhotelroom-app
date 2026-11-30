@@ -1,6 +1,6 @@
 /**
  * @file src/screens/SongScreen.jsx
- * @version 3.5.3
+ * @version 3.5.4
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Music, Sliders, Square } from 'lucide-react';
@@ -41,7 +41,7 @@ import {
     triggerPatternStepOnChord,
 } from '../shared/songChordPlayer';
 
-export const __version__ = '3.5.3';
+export const __version__ = '3.5.4';
 
 export default function SongScreen({ routeParams, onNavigate, onBack }) {
     const { selectedSongId, originStr, initialLang = null } = routeParams;
@@ -54,7 +54,6 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
         topSpaceEnabled,
         freezeChordsEnabled: ctxFreezeChords,
         hideCrawlerTabsEnabled = true,
-        chordDiagramsEnabled = true,
         chordInstrument = 'guitar',
         setChordInstrument,
         defaultFontSize = 14,
@@ -307,7 +306,7 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
         strumTracks,
         stepsPerBar,
         beatsPerBar,
-        instrument: chordInstrument,
+        instrument: effectiveInstrument,
         customVoicings: transposedCustomVoicings,
         songCapo,
         songTuning: songData?.tuning || null,
@@ -497,6 +496,10 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
 
     const songScreenItems = useMemo(() => {
         const handleChordTap = (chordTokenStr, seqIdx) => {
+            if (speedMenuOpen) {
+                setSpeedMenuOpen(false);
+                return;
+            }
             if (chordPlayActive && typeof seqIdx === 'number' && seqIdx >= 0) {
                 playCursorRef.current = { seqIdx, stepInChord: 0 };
                 setActiveChordSeqIdx(seqIdx);
@@ -528,9 +531,7 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
                 }
                 return;
             }
-            if (chordDiagramsEnabled) {
-                setSelectedDiagramChord(chordTokenStr);
-            }
+            setSelectedDiagramChord(chordTokenStr);
         };
 
         return buildSongSheetElements({
@@ -544,8 +545,7 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
             visualOffset,
             songUseFlats,
             freezeChordsEnabled,
-            onChordTap:
-                chordDiagramsEnabled || chordPlayActive ? handleChordTap : null,
+            onChordTap: handleChordTap,
             activeChordSeqIdx: chordPlayActive ? activeChordSeqIdx : null,
             sheetBgColor,
             palette,
@@ -561,7 +561,7 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
         visualOffset,
         songUseFlats,
         freezeChordsEnabled,
-        chordDiagramsEnabled,
+        speedMenuOpen,
         chordPlayActive,
         activeChordSeqIdx,
         chordSequence,
@@ -800,7 +800,7 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
             {selectedDiagramChord && (
                 <ChordDiagramPopover
                     chordStr={selectedDiagramChord}
-                    instrument={chordInstrument}
+                    instrument={effectiveInstrument}
                     customVoicings={transposedCustomVoicings}
                     songCapo={songCapo}
                     songTuning={songData?.tuning || null}
