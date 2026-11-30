@@ -1,6 +1,6 @@
 /**
  * @file src/screens/SettingsScreen.jsx
- * @version 3.13.1
+ * @version 3.14.0
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -26,7 +26,7 @@ import { APP_DEFAULTS, AppContext } from '../shared/AppContext';
 import { COLOR_THEMES } from '../shared/songSchema.js';
 import pkg from '../../package.json';
 
-export const __version__ = '3.13.1';
+export const __version__ = '3.14.0';
 
 export const FREEZE_CHORDS_STORAGE_KEY = 'shr_freeze_chords';
 export const HIDE_CRAWLER_TABS_STORAGE_KEY = 'shr_hide_crawler_tabs';
@@ -76,8 +76,6 @@ export default function SettingsScreen({ onBack }) {
         setTransposition,
         darkMode,
         setDarkMode,
-        topSpaceEnabled,
-        setTopSpaceEnabled,
         freezeChordsEnabled: ctxFreezeChords,
         setFreezeChordsEnabled: ctxSetFreezeChords,
         hideCrawlerTabsEnabled,
@@ -481,30 +479,6 @@ export default function SettingsScreen({ onBack }) {
                         className="btn-primary"
                         onClick={() => setHideCrawlerTabsEnabled(!hideCrawlerTabsEnabled)}>
                         {hideCrawlerTabsEnabled ? 'Disable' : 'Enable'}
-                    </button>
-                </div>
-
-                {/* System Bars Space Toggle (Portrait top/bottom + Landscape sides) */}
-                <div
-                    style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: 15,
-                        borderBottom: '1px solid var(--border-color)',
-                    }}>
-                    <div>
-                        <strong>System Bars Space</strong>
-                        <div style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-                            {topSpaceEnabled
-                                ? 'Enabled (top/bottom bars in portrait, side bars in landscape)'
-                                : 'Disabled (full-bleed screen edges)'}
-                        </div>
-                    </div>
-                    <button
-                        className="btn-primary"
-                        onClick={() => setTopSpaceEnabled(!topSpaceEnabled)}>
-                        {topSpaceEnabled ? 'Disable' : 'Enable'}
                     </button>
                 </div>
 
