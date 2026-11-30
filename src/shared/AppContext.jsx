@@ -1,6 +1,6 @@
 /**
  * @file src/shared/AppContext.jsx
- * @version 3.7.2
+ * @version 3.7.3
  */
 import React, { createContext, useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
@@ -9,7 +9,7 @@ import { parseShrConfigYaml } from './shrConfig';
 import rawConfigYaml from '../../shr-config.yaml?raw';
 import { COLOR_THEMES } from './songSchema.js';
 
-export const __version__ = '3.7.2';
+export const __version__ = '3.7.3';
 
 export const SHR_CONFIG = parseShrConfigYaml(rawConfigYaml);
 export const APP_DEFAULTS = SHR_CONFIG.app;
@@ -301,6 +301,13 @@ export function AppProvider({ children }) {
     useEffect(() => {
         localStorage.setItem('shr_dark_mode', String(darkMode));
         document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light');
+        if (
+            typeof window !== 'undefined' &&
+            window.ShrNative &&
+            typeof window.ShrNative.setSystemBarsAppearance === 'function'
+        ) {
+            window.ShrNative.setSystemBarsAppearance(darkMode);
+        }
     }, [darkMode]);
 
     // Apply Color Theme CSS custom properties (--accent-color, --accent-hover, --accent-rgb) globally

@@ -12,6 +12,8 @@ import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -24,9 +26,10 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * @file android/app/src/main/java/com/smallhotelroom/app/MainActivity.java
- * @version 1.6.3
+ * @version 1.6.4
  * Streams incoming ACTION_VIEW ("Open with..."), ACTION_SEND ("Share to..."),
  * AND native Settings file-picker .db files via a 64 KB buffer so 170MB+ databases load effortlessly.
+ * Syncs Android status/navigation bar icon contrast with the app's Light/Dark theme.
  */
 public class MainActivity extends BridgeActivity {
 
@@ -49,7 +52,7 @@ public class MainActivity extends BridgeActivity {
                 }
         );
 
-        // Expose window.ShrNative.pickDatabaseFile() to the WebView
+        // Expose window.ShrNative bridge methods to the WebView
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(new ShrNativeBridge(), "ShrNative");
         }
@@ -65,6 +68,24 @@ public class MainActivity extends BridgeActivity {
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
                 dbFilePickerLauncher.launch(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void setSystemBarsAppearance(final boolean isDarkMode) {
+            runOnUiThread(() -> {
+                if (getWindow() == null) {
+                    return;
+                }
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                        getWindow(),
+                        getWindow().getDecorView()
+                );
+                if (controller != null) {
+                    boolean useDarkIcons = !isDarkMode;
+                    controller.setAppearanceLightStatusBars(useDarkIcons);
+                    controller.setAppearanceLightNavigationBars(useDarkIcons);
+                }
             });
         }
     }

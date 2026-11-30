@@ -1,5 +1,5 @@
 /* File: src/index.css */
-/* Version: 2.10.0 */
+/* Version: 2.11.0 */
 :root {
   --bg-surface: #ffffff;
   --bg-primary: #f2f2f2;
@@ -10,7 +10,7 @@
   --shell-border: #e5e7eb;
   --accent-color: #2563eb;
   --chord-color: #111111;
-  --status-bar-bg: #7c7c7c;
+  --status-bar-bg: #ffffff;
 }
 
 [data-theme="dark"] {
@@ -23,7 +23,7 @@
   --shell-border: #22262e;
   --accent-color: #3b82f6;
   --chord-color: #60a5fa;
-  --status-bar-bg: #1f242d;
+  --status-bar-bg: #16191e;
 }
 
 * {
@@ -51,18 +51,23 @@ html, body, #root {
   max-width: 900px;
   margin: 0 auto;
   overflow: hidden;
-  border-left: 1px solid var(--shell-border);
-  border-right: 1px solid var(--shell-border);
 }
 
-/* Top grey status bar spacer (Default: ON on native) to clear Android 15+ / S25 status bar & camera cutout */
+@media (min-width: 901px) {
+  .app-shell {
+    border-left: 1px solid var(--shell-border);
+    border-right: 1px solid var(--shell-border);
+  }
+}
+
+/* Top status bar spacer (Default: ON on native) seamlessly matching header surface */
 [data-top-space="true"] .app-shell::before {
   content: "";
   display: block;
   width: 100%;
   height: max(env(safe-area-inset-top, 0px), 36px);
   flex-shrink: 0;
-  background-color: var(--status-bar-bg);
+  background-color: var(--bg-surface);
 }
 
 .app-header {
@@ -350,15 +355,30 @@ html, body, #root {
   }
 }
 
-/* Mobile landscape sidebars (camera cutout + nav bar move to left/right edges, like WhatsApp/Telegram) */
+/* Mobile landscape: full-bleed color continuum with inner safe-area padding (WhatsApp/Telegram style) */
 @media (orientation: landscape) and (max-height: 600px) {
-  [data-top-space="true"] body {
-    padding-left: max(env(safe-area-inset-left, 0px), 44px);
-    padding-right: max(env(safe-area-inset-right, 0px), 44px);
-    background-color: var(--status-bar-bg);
+  .app-shell {
+    max-width: none;
   }
   [data-top-space="true"] .app-shell::before {
-    height: env(safe-area-inset-top, 0px);
+    height: max(env(safe-area-inset-top, 0px), 28px);
+  }
+  [data-top-space="true"] .app-header {
+    padding-left: calc(max(env(safe-area-inset-left, 0px), 44px) + 12px);
+    padding-right: calc(max(env(safe-area-inset-right, 0px), 44px) + 12px);
+  }
+  [data-top-space="true"] .tabs-bar,
+  [data-top-space="true"] .search-bar {
+    padding-left: max(env(safe-area-inset-left, 0px), 44px);
+    padding-right: max(env(safe-area-inset-right, 0px), 44px);
+  }
+  [data-top-space="true"] .content-scroll {
+    padding-left: max(env(safe-area-inset-left, 0px), 44px);
+    padding-right: max(env(safe-area-inset-right, 0px), 44px);
+  }
+  [data-top-space="true"] .song-sheet-container {
+    padding-left: calc(max(env(safe-area-inset-left, 0px), 44px) + 16px);
+    padding-right: calc(max(env(safe-area-inset-right, 0px), 44px) + 16px);
   }
 }
 
