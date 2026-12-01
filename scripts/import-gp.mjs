@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file scripts/import-gp.mjs
- * @version 1.0.0
+ * @version 1.1.0
  * CLI tool to convert Guitar Pro (.gp, .gp5, .gp4, .gp3, .gpx) files into
  * Small Hotel Room Markdown (.md) song files.
  */
@@ -16,7 +16,7 @@ import {
   validateMarkdownSections,
 } from '../src/shared/songSchema.js';
 
-export const __version__ = '1.0.0';
+export const __version__ = '1.1.0';
 
 const GP_EXTENSIONS = new Set(['.gp', '.gp5', '.gp4', '.gp3', '.gpx']);
 
@@ -52,15 +52,20 @@ Usage:
   node scripts/import-gp.mjs <file-or-dir> [options]
 
 Options:
-  --list-tracks            Inspect tracks in a GP file and exit
-  --track <index|name>     Select a specific track (default: auto-detect rhythm guitar)
-  --output <file|dir>      Output .md file or directory (default: alongside input)
-  --group-size <n>         Bars per (...) group (default: 4)
-  --groups-per-line <n>    Chord groups per line (default: 2)
-  --enable-sections        Emit [Section] markers from GP rehearsal marks (default: off)
-  --no-lyrics              Skip rough-draft lyrics extraction
-  --stdout                 Print generated Markdown to stdout instead of writing a file
-  -h, --help               Show this help
+  --list-tracks                  Inspect tracks in a GP file and exit
+  --track <index|name>           Select a specific track (default: auto-detect rhythm guitar)
+  --chord-source <auto|chords|tab>
+                                 Where to read harmony from (default: auto)
+                                   auto   = explicit GP 'A' chords, fallback to tab notes
+                                   chords = only explicit GP 'A' chords (carried across non-rest bars)
+                                   tab    = ignore GP chord labels, infer strictly from tab frets
+  --output <file|dir>            Output .md file or directory (default: alongside input)
+  --group-size <n>               Bars per (...) group (default: 4)
+  --groups-per-line <n>          Chord groups per line (default: 2)
+  --enable-sections              Emit [Section] markers from GP rehearsal marks (default: off)
+  --no-lyrics                    Skip rough-draft lyrics extraction
+  --stdout                       Print generated Markdown to stdout instead of writing a file
+  -h, --help                     Show this help
 `);
 }
 
@@ -77,7 +82,10 @@ async function processSingleFile(filePath, opts) {
     return;
   }
 
-  const parsed = await parseGpFile(filePath, { trackSelector: opts.track });
+  const parsed = await parseGpFile(filePath, {
+    trackSelector: opts.track,
+    chordSource: opts.chordSource,
+  });
   const md = formatSongMarkdown(parsed, {
     groupSize: opts.groupSize,
     groupsPerLine: opts.groupsPerLine,
@@ -110,7 +118,7 @@ async function processSingleFile(filePath, opts) {
 
     fs.writeFileSync(targetPath, md, 'utf8');
     console.log(
-      `✅ ${path.basename(filePath)} -> ${targetPath} (track: [${parsed.trackInfo.index}] ${parsed.trackInfo.name})`
+      `✅ ${path.basename(filePath)} -> ${targetPath} (track: [${parsed.trackInfo.index}] ${parsed.trackInfo.name}, source: ${parsed.chordSource})`
     );
   }
 
@@ -144,6 +152,7 @@ async function main() {
   const opts = {
     listTracks: args.includes('--list-tracks'),
     track: getArgValue(args, '--track'),
+    chordSource: getArgValue(args, '--chord-source') || 'auto',
     output: getArgValue(args, '--output'),
     groupSize: parseInt(getArgValue(args, '--group-size') || '4', 10),
     groupsPerLine: parseInt(getArgValue(args, '--groups-per-line') || '2', 10),

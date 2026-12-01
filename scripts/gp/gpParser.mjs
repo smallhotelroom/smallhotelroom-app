@@ -1,9 +1,10 @@
 /**
  * @file scripts/gp/gpParser.mjs
- * @version 1.0.0
+ * @version 1.1.0
  * Headless Guitar Pro (.gp, .gp5, .gp4, .gp3, .gpx) parser powered by @coderline/alphatab.
  * Unrolls repeats, extracts metadata/tuning/capo, identifies chords & custom voicings
- * using Small Hotel Room's chordHarmony schema, and captures rough-draft lyrics.
+ * using Small Hotel Room's chordHarmony schema, supports chord-source modes (auto|chords|tab),
+ * and captures rough-draft lyrics.
  */
 import fs from 'node:fs';
 import {
@@ -15,7 +16,9 @@ import {
 } from '../../src/shared/songSchema.js';
 import { parseChordToken } from '../../src/shared/chordTransposer.js';
 
-export const __version__ = '1.0.0';
+export const __version__ = '1.1.0';
+
+export const VALID_CHORD_SOURCES = new Set(['auto', 'chords', 'tab']);
 
 let cachedAlphaTab = null;
 
@@ -269,7 +272,17 @@ function collectScoreLyrics(score, unrolledIndices) {
   return lyricsByStep;
 }
 
-export async function parseGpFile(filePath, { trackSelector = null } = {}) {
+export async function parseGpFile(
+  filePath,
+  { trackSelector = null, chordSource = 'auto' } = {}
+) {
+  const normalizedSource = String(chordSource || 'auto').trim().toLowerCase();
+  if (!VALID_CHORD_SOURCES.has(normalizedSource)) {
+    throw new Error(
+      `Invalid --chord-source '${chordSource}'. Expected one of: auto, chords, tab.`
+    );
+  }
+
   const score = await loadGpScore(filePath);
   const track = selectTrack(score, trackSelector);
   const staff = track.staves?.[0];
@@ -292,6 +305,9 @@ export async function parseGpFile(filePath, { trackSelector = null } = {}) {
   let totalSeconds = 0;
   const barEvents = [];
 
+  let lastExplicitChordName = null;
+  let lastExplicitVoicing = null;
+
   for (let step = 0; step < unrolledIndices.length; step++) {
     const barIdx = unrolledIndices[step];
     const mb = masterBars[barIdx];
@@ -313,33 +329,55 @@ export async function parseGpFile(filePath, { trackSelector = null } = {}) {
     let isRest = true;
     let isStaccato = false;
 
+    const allowExplicit = normalizedSource === 'auto' || normalizedSource === 'chords';
+    const allowTab = normalizedSource === 'auto' || normalizedSource === 'tab';
+
     for (const beat of beats) {
       if (beat.isRest) continue;
       isRest = false;
 
-      const explicitChordObj = beat.chord || (beat.chordId ? chordMap.get(String(beat.chordId)) : null);
-      if (explicitChordObj && !chordName) {
-        chordName = sanitizeChordName(explicitChordObj.name);
-        voicingFrets = extractDiagramFrets(explicitChordObj, stringCount);
+      if (allowExplicit) {
+        const explicitChordObj =
+          beat.chord || (beat.chordId ? chordMap.get(String(beat.chordId)) : null);
+        if (explicitChordObj && !chordName) {
+          chordName = sanitizeChordName(explicitChordObj.name);
+          voicingFrets = extractDiagramFrets(explicitChordObj, stringCount);
+        }
       }
 
-      const playedFrets = extractFretsFromBeat(beat, stringCount);
-      if (playedFrets && !voicingFrets) {
-        voicingFrets = playedFrets;
-      }
+      if (allowTab) {
+        const playedFrets = extractFretsFromBeat(beat, stringCount);
+        if (playedFrets && !voicingFrets) {
+          voicingFrets = playedFrets;
+        }
 
-      if (!chordName && playedFrets && stringCount === 6) {
-        const suggestions = suggestChordsForVoicing(playedFrets, 'guitar', {
-          maxResults: 1,
-          customTuningStr: tuningInfo.tuningStr,
-        });
-        if (suggestions.length > 0 && suggestions[0].confidence >= 75) {
-          chordName = suggestions[0].chord;
+        if (!chordName && playedFrets && stringCount === 6) {
+          const suggestions = suggestChordsForVoicing(playedFrets, 'guitar', {
+            maxResults: 1,
+            customTuningStr: tuningInfo.tuningStr,
+          });
+          if (suggestions.length > 0 && suggestions[0].confidence >= 75) {
+            chordName = suggestions[0].chord;
+          }
         }
       }
 
       if (isStaccatoOrStopBeat(beat)) {
         isStaccato = true;
+      }
+    }
+
+    // In 'chords' mode, carry forward the last explicit GP chord across non-rest bars
+    if (normalizedSource === 'chords') {
+      if (isRest) {
+        lastExplicitChordName = null;
+        lastExplicitVoicing = null;
+      } else if (chordName) {
+        lastExplicitChordName = chordName;
+        lastExplicitVoicing = voicingFrets;
+      } else if (lastExplicitChordName) {
+        chordName = lastExplicitChordName;
+        voicingFrets = lastExplicitVoicing;
       }
     }
 
@@ -380,6 +418,7 @@ export async function parseGpFile(filePath, { trackSelector = null } = {}) {
       name: track.name,
       stringCount,
     },
+    chordSource: normalizedSource,
     barEvents,
   };
 }
