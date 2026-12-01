@@ -1,10 +1,10 @@
 /**
  * @file scripts/gp/gpParser.mjs
- * @version 1.1.0
+ * @version 1.2.0
  * Headless Guitar Pro (.gp, .gp5, .gp4, .gp3, .gpx) parser powered by @coderline/alphatab.
  * Unrolls repeats, extracts metadata/tuning/capo, identifies chords & custom voicings
  * using Small Hotel Room's chordHarmony schema, supports chord-source modes (auto|chords|tab),
- * and captures rough-draft lyrics.
+ * and stitches cross-bar lyrics while tracking vocal-track rest gaps.
  */
 import fs from 'node:fs';
 import {
@@ -16,7 +16,7 @@ import {
 } from '../../src/shared/songSchema.js';
 import { parseChordToken } from '../../src/shared/chordTransposer.js';
 
-export const __version__ = '1.1.0';
+export const __version__ = '1.2.0';
 
 export const VALID_CHORD_SOURCES = new Set(['auto', 'chords', 'tab']);
 
@@ -243,33 +243,80 @@ function isStaccatoOrStopBeat(beat) {
   return hasStaccato || allDead;
 }
 
+/**
+ * Extracts lyrics from the vocal/lyric track aligned to unrolled bar steps.
+ * - Replaces GP '+' word-join markers with spaces
+ * - Stitches '-' hyphenated syllables across beats AND across barlines
+ * - Tracks exact vocal activity per bar (`activeLyricSteps`) for stanza gap detection
+ */
 function collectScoreLyrics(score, unrolledIndices) {
   const lyricTracks = (score.tracks || []).filter((t) =>
     t.staves?.[0]?.bars?.some((b) =>
       b.voices?.[0]?.beats?.some((bt) => Array.isArray(bt.lyrics) && bt.lyrics.some((l) => l?.trim()))
     )
   );
-  if (lyricTracks.length === 0) return new Map();
+  if (lyricTracks.length === 0) {
+    return { lyricsByStep: new Map(), activeLyricSteps: new Set() };
+  }
 
   const staff = lyricTracks[0].staves[0];
-  const lyricsByStep = new Map();
+  const barVisitCounts = new Map();
+  const rawTokens = [];
+  const activeLyricSteps = new Set();
 
   for (let step = 0; step < unrolledIndices.length; step++) {
     const barIdx = unrolledIndices[step];
+    const visitIdx = barVisitCounts.get(barIdx) || 0;
+    barVisitCounts.set(barIdx, visitIdx + 1);
+
     const bar = staff.bars?.[barIdx];
-    const words = [];
     for (const beat of bar?.voices?.[0]?.beats || []) {
-      if (Array.isArray(beat.lyrics)) {
-        for (const l of beat.lyrics) {
-          if (l && l.trim()) words.push(l.trim());
-        }
+      if (!Array.isArray(beat.lyrics) || beat.lyrics.length === 0) continue;
+
+      let chosen = null;
+      if (beat.lyrics[visitIdx] && beat.lyrics[visitIdx].trim()) {
+        chosen = beat.lyrics[visitIdx];
+      } else if (visitIdx === 0 || beat.lyrics.length === 1) {
+        chosen = beat.lyrics.find((l) => l && l.trim()) || null;
       }
-    }
-    if (words.length > 0) {
-      lyricsByStep.set(step, words.join(' ').replace(/\s*-\s*/g, ''));
+
+      if (!chosen) continue;
+
+      // In Guitar Pro, '+' binds multiple words onto one note -> convert to space
+      const normalized = chosen.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!normalized || /^[-+]+$/.test(normalized)) continue;
+
+      activeLyricSteps.add(step);
+      rawTokens.push({ step, text: normalized });
     }
   }
-  return lyricsByStep;
+
+  // Stitch hyphenated syllables across beats and barlines
+  const stitched = [];
+  for (const tok of rawTokens) {
+    const prev = stitched.length > 0 ? stitched[stitched.length - 1] : null;
+    const prevEndsHyphen = Boolean(prev && prev.text.endsWith('-'));
+    const currStartsHyphen = tok.text.startsWith('-');
+
+    if (prev && (prevEndsHyphen || currStartsHyphen)) {
+      const left = prev.text.replace(/-+$/, '');
+      const right = tok.text.replace(/^-+/, '');
+      prev.text = `${left}${right}`;
+    } else {
+      stitched.push({ step: tok.step, text: tok.text });
+    }
+  }
+
+  const lyricsByStep = new Map();
+  for (const item of stitched) {
+    // Strip any stray trailing/leading hyphens left at phrase boundaries
+    const cleanWord = item.text.replace(/^-+|-+$/g, '').trim();
+    if (!cleanWord) continue;
+    const existing = lyricsByStep.get(item.step);
+    lyricsByStep.set(item.step, existing ? `${existing} ${cleanWord}` : cleanWord);
+  }
+
+  return { lyricsByStep, activeLyricSteps };
 }
 
 export async function parseGpFile(
@@ -291,7 +338,7 @@ export async function parseGpFile(
   const chordMap = getChordMap(staff);
   const masterBars = score.masterBars || [];
   const unrolledIndices = unrollMasterBars(masterBars);
-  const lyricsByStep = collectScoreLyrics(score, unrolledIndices);
+  const { lyricsByStep, activeLyricSteps } = collectScoreLyrics(score, unrolledIndices);
 
   const initialBpm = score.tempo || masterBars[0]?.tempoAutomation?.value || null;
   const firstMb = masterBars[0];
@@ -398,6 +445,7 @@ export async function parseGpFile(
       voicingFrets: voicingFrets && stringCount === 6 ? voicingFrets : null,
       voicingCompact: voicingFrets && stringCount === 6 ? formatFretsCompact(voicingFrets) : null,
       lyric: lyricsByStep.get(step) || null,
+      hasLyricBeat: activeLyricSteps.has(step),
     });
   }
 

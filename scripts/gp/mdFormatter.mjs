@@ -1,11 +1,11 @@
 /**
  * @file scripts/gp/mdFormatter.mjs
- * @version 1.0.0
+ * @version 1.1.0
  * Formats parsed Guitar Pro song events into Small Hotel Room canonical Markdown:
  * - Alphabetically sorted YAML frontmatter
  * - `(...)` chord groups (default: 4 bars/group, 2 groups/line, double-space separator)
  * - Optional section headers (`--enable-sections`, disabled by default)
- * - Rough-draft lyrics interleaved when present
+ * - Rough-draft lyrics with `[choir]` bracket conversion and automatic stanza breaks from vocal gaps
  * - Auto-generated `## Chords` section for non-default guitar voicings
  */
 import {
@@ -19,7 +19,7 @@ import {
   deduceSongKey,
 } from '../../src/shared/chordTransposer.js';
 
-export const __version__ = '1.0.0';
+export const __version__ = '1.1.0';
 
 function formatYamlValue(val) {
   if (typeof val === 'number') return String(val);
@@ -28,6 +28,15 @@ function formatYamlValue(val) {
     return JSON.stringify(str);
   }
   return str;
+}
+
+function formatLyricLine(rawText) {
+  if (!rawText) return '';
+  return rawText
+    .replace(/\(/g, '[')
+    .replace(/\)/g, ']')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function buildFrontmatterBlock(metadata, deducedKey) {
@@ -98,6 +107,7 @@ export function formatSongMarkdown(
     groupsPerLine = 2,
     enableSections = false,
     includeLyrics = true,
+    stanzaGapBars = 2,
   } = {}
 ) {
   const { metadata, barEvents } = parsedGp;
@@ -108,6 +118,7 @@ export function formatSongMarkdown(
     lastActiveIdx--;
   }
   const activeBars = barEvents.slice(0, lastActiveIdx + 1);
+  const songHasAnyLyrics = includeLyrics && activeBars.some((b) => b.hasLyricBeat || b.lyric);
 
   // Split into chunks by section (if sections enabled) or one continuous stream
   const chunks = [];
@@ -150,23 +161,49 @@ export function formatSongMarkdown(
         const lyrics = includeLyrics
           ? slice.map((b) => b.lyric).filter(Boolean).join(' ')
           : '';
-        groups.push({ chordGroup: `(${inner})`, lyric: lyrics });
+        groups.push({
+          chordGroup: `(${inner})`,
+          lyric: lyrics,
+          bars: slice,
+        });
       }
     }
 
+    let prevLineHasLyrics = null;
+    let prevLastLyricStep = null;
+
     for (let i = 0; i < groups.length; i += groupsPerLine) {
       const lineSlice = groups.slice(i, i + groupsPerLine);
+      const lineBars = lineSlice.flatMap((g) => g.bars);
+      const lineLyric = includeLyrics
+        ? formatLyricLine(lineSlice.map((g) => g.lyric).filter(Boolean).join(' '))
+        : '';
+
+      const firstLyricBar = lineBars.find((b) => b.hasLyricBeat || b.lyric);
+      const lastLyricBar = [...lineBars].reverse().find((b) => b.hasLyricBeat || b.lyric);
+      const lineHasLyrics = Boolean(firstLyricBar || lineLyric);
+
+      if (songHasAnyLyrics && prevLineHasLyrics !== null) {
+        const instrumentalTransition = prevLineHasLyrics !== lineHasLyrics;
+        const vocalGapCount =
+          prevLineHasLyrics && lineHasLyrics && prevLastLyricStep !== null && firstLyricBar
+            ? firstLyricBar.step - prevLastLyricStep - 1
+            : 0;
+
+        if (instrumentalTransition || vocalGapCount >= stanzaGapBars) {
+          bodyLines.push('');
+        }
+      }
+
       bodyLines.push(lineSlice.map((g) => g.chordGroup).join('  '));
 
-      if (includeLyrics) {
-        const lineLyric = lineSlice
-          .map((g) => g.lyric)
-          .filter(Boolean)
-          .join(' ')
-          .trim();
-        if (lineLyric) {
-          bodyLines.push(lineLyric);
-        }
+      if (lineLyric) {
+        bodyLines.push(lineLyric);
+      }
+
+      prevLineHasLyrics = lineHasLyrics;
+      if (lastLyricBar) {
+        prevLastLyricStep = lastLyricBar.step;
       }
     }
   }
