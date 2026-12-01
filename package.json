@@ -12,6 +12,7 @@
     "pdf:build:translations": "node scripts/build-pdf.mjs --translations",
     "icon:build": "node scripts/build-icons.mjs",
     "linter:install": "node scripts/install-linter.mjs",
+    "gp:import": "node scripts/import-gp.mjs",
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build",

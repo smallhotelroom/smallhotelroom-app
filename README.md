@@ -151,7 +151,72 @@ Open in Xcode (requires macOS):
 npx cap open ios
 ```
 
-## 6. How to bump version
+## 6. Guitar Pro to Small Hotel Room Markdown Importer
+
+CLI Options
+
+| Flag | Default | Description |
+| ----- | ----- | ----- |
+| `--list-tracks` | `false` | Inspect tracks in a GP file (strings, capo, tuning, chord count, lyrics) and exit. |
+| `--track <index|name>` | Auto | Select a track by 0-based index or partial name. Auto-picks the best 6-string rhythm guitar track. |
+| `--chord-source <mode>` | `auto` | Where to read harmony from: `auto` (explicit GP `A` chords, fallback to tab), `chords` (only explicit GP `A` chords, carried across non-rest bars), or `tab` (ignore GP labels, infer strictly from tab frets). |
+| `--output <file|dir>` | Alongside input | Destination `.md` file or output directory. |
+| `--group-size <n>` | `4` | Number of bars per `(...)` chord group. |
+| `--groups-per-line <n>` | `2` | Number of `(...)` groups per line. |
+| `--enable-sections` | `false` | Emit `[Section]` markers from Guitar Pro rehearsal marks. |
+| `--no-lyrics` | `false` | Skip rough-draft lyrics extraction. |
+| `--stdout` | `false` | Print generated Markdown to stdout instead of writing a file. |
+
+Inspect tracks in a file first:
+
+```bash
+npm run gp:import -- "file.gp5" --list-tracks
+```
+
+Basic conversion (auto-detect track, hybrid chord source):
+
+```bash
+npm run gp:import -- "file.gp"
+```
+
+Pick a specific track by index or name:
+
+```bash
+npm run gp:import -- "file.gp5" --track 0 --output "./imported/"
+npm run gp:import -- "file.gp" --track "Acoustic" --output "./imported/"
+```
+
+Use only explicit Guitar Pro `A`-shortcut chords (useful when the tab contains riffs or arpeggios and the real harmony is marked with `A`):
+
+```bash
+npm run gp:import -- "file.gp" --chord-source chords
+```
+
+Ignore Guitar Pro chord labels and infer strictly from tab frets (useful when GP chord labels are missing or inaccurate):
+
+```bash
+npm run gp:import -- "file.gp5" --chord-source tab
+```
+
+Enable `[Section]` headers and preview in terminal:
+
+```bash
+npm run gp:import -- "file.gp" --enable-sections --stdout
+```
+
+Batch convert an entire folder of `.gp` / `.gp5` files:
+
+```bash
+npm run gp:import -- "./gp-archive/" --output "./imported-md/"
+```
+
+Custom grouping (e.g., 2 bars per group, 4 groups per line, no lyrics):
+
+```bash
+npm run gp:import -- "file.gp" --group-size 2 --groups-per-line 4 --no-lyrics
+```
+
+## 7. How to bump version
 
 E.g. bumping `v0.2.0` to `v0.2.1`,
 
@@ -179,7 +244,7 @@ git tag -a v0.2.1 -m "v0.2.1 - <msg>"
 git push origin v0.2.1
 ```
  
-## 7. Notes on syntax
+## 8. Notes on syntax
 
 Syntax for custom chords section:
 
