@@ -1,12 +1,12 @@
 /**
  * @file src/shared/chordHarmony.js
- * @version 1.0.0
+ * @version 1.1.0
  * Draconian Case-Sensitive Chord Grammar, Custom Tuning Parser (`parseInstrumentTuning`),
  * Markdown `##` Section & Harmonic Fingering Postures Schema, Reverse Chord Voicing
  * Identification (`suggestChordsForVoicing`), and Default Posture Previewer (`getDefaultPostureForChord`).
  */
 
-export const __version__ = '1.0.0';
+export const __version__ = '1.1.0';
 
 // --- INLINE CHORD NOTATION GRAMMAR (DRACONIAN CASE-SENSITIVE) ---
 export const SHARP_NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -910,12 +910,33 @@ export const parseFingeringDefinitionLine = (rawLine = '', customTuningStr = nul
     };
   }
 
+  let warning = null;
+  if (!fretParse.label) {
+    const defPosture = getDefaultPostureForChord(
+      rootSemitone,
+      quality,
+      bassSemitone,
+      fretParse.instrument,
+      customTuningStr
+    );
+    const compactFrets = formatFretsCompact(fretParse.frets);
+    if (
+      defPosture &&
+      !defPosture.isCustomTuning &&
+      defPosture.stdFretsStr &&
+      compactFrets === defPosture.stdFretsStr
+    ) {
+      warning = `Redundant fingering for '${chordName}': '${compactFrets}' is already the default ${fretParse.instrument} posture (you can omit this line).`;
+    }
+  }
+
   return {
     valid: true,
     chordName,
     instrument: fretParse.instrument,
     frets: fretParse.frets,
     label: fretParse.label,
+    warning,
     suggestions: [],
   };
 };

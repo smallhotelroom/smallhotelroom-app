@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file scripts/install-linter.mjs
- * @version 2.10.0
+ * @version 2.11.0
  * Installs the Small Hotel Room VS Code Linter & Syntax Decorator extension
  * into `~/.vscode/extensions/smallhotelroom.shr-song-linter-<version>` AND registers
  * it inside `~/.vscode/extensions/extensions.json`, loading `songSchema.js` (including
@@ -14,7 +14,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const __version__ = '2.10.0';
+export const __version__ = '2.11.0';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -593,6 +593,19 @@ function lintAndDecorateEditor(editor, diagnosticCollection) {
                                 ),
                                 parsedFingering.error,
                                 vscode.DiagnosticSeverity.Error
+                            )
+                        );
+                    } else if (parsedFingering && parsedFingering.warning) {
+                        diagnostics.push(
+                            new vscode.Diagnostic(
+                                new vscode.Range(
+                                    docLineIdx,
+                                    0,
+                                    docLineIdx,
+                                    Math.max(1, lineText.length)
+                                ),
+                                parsedFingering.warning,
+                                vscode.DiagnosticSeverity.Warning
                             )
                         );
                     }
