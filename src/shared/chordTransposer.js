@@ -1,6 +1,6 @@
 /**
  * @file src/shared/chordTransposer.js
- * @version 5.1.2
+ * @version 5.2.0
  * Pure canonical chord parser, harmonic key/enharmonic analyzer, and parenthetical transposer
  * (hosted in Small Hotel Room). Contains zero crawler-specific heuristics.
  * Biases enharmonic ties toward Sharps (`#`) when letter collisions are equal.
@@ -12,11 +12,13 @@ import {
     SKIP_PAREN_PREFIXES,
     DIRECTIVE_PAREN_REGEX,
     CHORD_GROUP_DELIMITER_REGEX,
+    CHORD_VOICING_SUFFIX_REGEX,
+    splitChordVoicingSuffix,
     CHORD_QUALITY_REGEX,
     SYNTAX_PALETTE,
 } from './songSchema.js';
 
-export const __version__ = '5.1.2';
+export const __version__ = '5.2.0';
 
 export {
     SHARP_NOTES,
@@ -25,6 +27,8 @@ export {
     SKIP_PAREN_PREFIXES,
     DIRECTIVE_PAREN_REGEX,
     CHORD_GROUP_DELIMITER_REGEX,
+    CHORD_VOICING_SUFFIX_REGEX,
+    splitChordVoicingSuffix,
     CHORD_QUALITY_REGEX,
     SYNTAX_PALETTE,
 };
@@ -46,7 +50,8 @@ export function parseChordToken(token) {
         return null;
     }
 
-    const match = /^([A-G][#b]?)(.*?)(?:\/([A-G][#b]?))?$/.exec(trimmed);
+    const { baseChord, voicingSuffix } = splitChordVoicingSuffix(trimmed);
+    const match = /^([A-G][#b]?)(.*?)(?:\/([A-G][#b]?))?$/.exec(baseChord);
     if (!match) {
         return null;
     }
@@ -78,6 +83,7 @@ export function parseChordToken(token) {
         isMinor,
         bassStr,
         bassSemitone,
+        voicingSuffix,
     };
 }
 
@@ -496,7 +502,7 @@ export function transposeChordToken(token, semitones = 0, useFlats = null) {
     const leadingSpace = token.match(/^\s*/)?.[0] || '';
     const trailingSpace = token.match(/\s*$/)?.[0] || '';
 
-    return `${leadingSpace}${newRoot}${parsed.quality}${newBass}${trailingSpace}`;
+    return `${leadingSpace}${newRoot}${parsed.quality}${newBass}${parsed.voicingSuffix || ''}${trailingSpace}`;
 }
 
 export function transposeChordGroupInner(chordGroupInner, semitones = 0, useFlats = false) {

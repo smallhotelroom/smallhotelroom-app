@@ -1,12 +1,12 @@
 /**
  * @file src/shared/chordHarmony.js
- * @version 1.1.0
+ * @version 1.2.0
  * Draconian Case-Sensitive Chord Grammar, Custom Tuning Parser (`parseInstrumentTuning`),
  * Markdown `##` Section & Harmonic Fingering Postures Schema, Reverse Chord Voicing
  * Identification (`suggestChordsForVoicing`), and Default Posture Previewer (`getDefaultPostureForChord`).
  */
 
-export const __version__ = '1.1.0';
+export const __version__ = '1.2.0';
 
 // --- INLINE CHORD NOTATION GRAMMAR (DRACONIAN CASE-SENSITIVE) ---
 export const SHARP_NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -195,7 +195,22 @@ export const DIRECTIVE_PAREN_REGEX =
 
 // Delimiters & playing annotations allowed inside (...) chord blocks
 export const CHORD_GROUP_DELIMITER_REGEX =
-  /  |_|!|\.\.\.|\.\.|: |\*|high|open|bass|riff|palm mute|notes/;
+  /  |_|!|\.\.\.|\.\.|: |arp|riff|palm mute|notes/;
+
+// Disambiguating voicing suffixes attached directly to a chord name (e.g. Ghigh, Eopen, A', A*)
+export const CHORD_VOICING_SUFFIX_REGEX = /(?:open|high|low|bass|alt|'+|\*+)$/;
+
+export const splitChordVoicingSuffix = (rawChordName = '') => {
+  const str = String(rawChordName || '').trim();
+  const match = CHORD_VOICING_SUFFIX_REGEX.exec(str);
+  if (!match) {
+    return { baseChord: str, voicingSuffix: '' };
+  }
+  return {
+    baseChord: str.slice(0, match.index),
+    voicingSuffix: match[0],
+  };
+};
 
 // DRACONIAN CASE-SENSITIVE chord quality/modifier suffixes after the root note
 export const CHORD_QUALITY_REGEX =
@@ -799,7 +814,8 @@ export const parseFingeringDefinitionLine = (rawLine = '', customTuningStr = nul
     explicitInstrument = tag.startsWith('uk') ? 'ukulele' : 'guitar';
   }
 
-  const chordMatch = /^([A-G][#b]?)([^/]*?)(?:\/([A-G][#b]?))?$/.exec(chordName);
+  const { baseChord: baseChordName, voicingSuffix } = splitChordVoicingSuffix(chordName);
+  const chordMatch = /^([A-G][#b]?)([^/]*?)(?:\/([A-G][#b]?))?$/.exec(baseChordName);
   const isChordSyntaxValid =
     Boolean(chordMatch) &&
     NOTE_TO_SEMITONE[chordMatch[1]] !== undefined &&
@@ -853,7 +869,7 @@ export const parseFingeringDefinitionLine = (rawLine = '', customTuningStr = nul
     let suggestionSuffix = '';
     let suggestions = [];
     if (fretParse.valid) {
-      const rootPrefixMatch = /^([A-G][#b]?)/.exec(chordName);
+      const rootPrefixMatch = /^([A-G][#b]?)/.exec(baseChordName || chordName);
       const rootHintSemitone =
         rootPrefixMatch && NOTE_TO_SEMITONE[rootPrefixMatch[1]] !== undefined
           ? NOTE_TO_SEMITONE[rootPrefixMatch[1]]
@@ -933,6 +949,8 @@ export const parseFingeringDefinitionLine = (rawLine = '', customTuningStr = nul
   return {
     valid: true,
     chordName,
+    baseChordName,
+    voicingSuffix,
     instrument: fretParse.instrument,
     frets: fretParse.frets,
     label: fretParse.label,
@@ -950,6 +968,7 @@ export const validateMarkdownSections = (
   const lines = String(bodyContent || '').replace(/\r\n/g, '\n').split('\n');
   let currentSectionType = 'main';
   const seenHeaders = new Set();
+  const seenFingerings = new Map();
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
@@ -990,6 +1009,18 @@ export const validateMarkdownSections = (
           line: fileLine,
           message: parsed.error,
         });
+      } else if (parsed && parsed.valid) {
+        const fingeringKey = `${parsed.chordName}::${parsed.instrument}`;
+        if (seenFingerings.has(fingeringKey)) {
+          const firstLine = seenFingerings.get(fingeringKey);
+          const baseName = parsed.baseChordName || parsed.chordName;
+          diagnostics.push({
+            line: fileLine,
+            message: `Duplicate fingering definition for '${parsed.chordName}' (${parsed.instrument}; already defined on line ${firstLine}). Disambiguate with a voicing suffix (e.g. '${baseName}high', '${baseName}open', "${baseName}'", or '${baseName}*').`,
+          });
+        } else {
+          seenFingerings.set(fingeringKey, fileLine);
+        }
       }
     }
   }

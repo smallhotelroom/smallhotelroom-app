@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file scripts/install-linter.mjs
- * @version 2.11.0
+ * @version 2.12.0
  * Installs the Small Hotel Room VS Code Linter & Syntax Decorator extension
  * into `~/.vscode/extensions/smallhotelroom.shr-song-linter-<version>` AND registers
  * it inside `~/.vscode/extensions/extensions.json`, loading `songSchema.js` (including
@@ -14,7 +14,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const __version__ = '2.11.0';
+export const __version__ = '2.12.0';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -510,6 +510,7 @@ function lintAndDecorateEditor(editor, diagnosticCollection) {
         let currentSectionType = 'main';
         let inChoirBlock = false;
         const seenHeaders = new Set();
+        const seenFingerings = new Map();
 
         const {
             CHORD_GROUP_DELIMITER_REGEX,
@@ -595,19 +596,56 @@ function lintAndDecorateEditor(editor, diagnosticCollection) {
                                 vscode.DiagnosticSeverity.Error
                             )
                         );
-                    } else if (parsedFingering && parsedFingering.warning) {
-                        diagnostics.push(
-                            new vscode.Diagnostic(
-                                new vscode.Range(
-                                    docLineIdx,
-                                    0,
-                                    docLineIdx,
-                                    Math.max(1, lineText.length)
-                                ),
-                                parsedFingering.warning,
-                                vscode.DiagnosticSeverity.Warning
-                            )
-                        );
+                    } else if (parsedFingering && parsedFingering.valid) {
+                        const fingeringKey =
+                            parsedFingering.chordName + '::' + parsedFingering.instrument;
+                        if (seenFingerings.has(fingeringKey)) {
+                            const firstLine = seenFingerings.get(fingeringKey);
+                            const baseName =
+                                parsedFingering.baseChordName || parsedFingering.chordName;
+                            diagnostics.push(
+                                new vscode.Diagnostic(
+                                    new vscode.Range(
+                                        docLineIdx,
+                                        0,
+                                        docLineIdx,
+                                        Math.max(1, lineText.length)
+                                    ),
+                                    "Duplicate fingering definition for '" +
+                                        parsedFingering.chordName +
+                                        "' (" +
+                                        parsedFingering.instrument +
+                                        '; already defined on line ' +
+                                        firstLine +
+                                        "). Disambiguate with a voicing suffix (e.g. '" +
+                                        baseName +
+                                        "high', '" +
+                                        baseName +
+                                        "open', \"" +
+                                        baseName +
+                                        "'\", or '" +
+                                        baseName +
+                                        "*').",
+                                    vscode.DiagnosticSeverity.Error
+                                )
+                            );
+                        } else {
+                            seenFingerings.set(fingeringKey, docLineIdx + 1);
+                            if (parsedFingering.warning) {
+                                diagnostics.push(
+                                    new vscode.Diagnostic(
+                                        new vscode.Range(
+                                            docLineIdx,
+                                            0,
+                                            docLineIdx,
+                                            Math.max(1, lineText.length)
+                                        ),
+                                        parsedFingering.warning,
+                                        vscode.DiagnosticSeverity.Warning
+                                    )
+                                );
+                            }
+                        }
                     }
 
                     // Decorate chord & fret tokens even when showing a recommendation or default hint!
