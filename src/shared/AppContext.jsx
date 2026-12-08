@@ -1,6 +1,6 @@
 /**
  * @file src/shared/AppContext.jsx
- * @version 3.7.3
+ * @version 3.8.0
  */
 import React, { createContext, useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
@@ -9,7 +9,7 @@ import { parseShrConfigYaml } from './shrConfig';
 import rawConfigYaml from '../../shr-config.yaml?raw';
 import { COLOR_THEMES } from './songSchema.js';
 
-export const __version__ = '3.7.3';
+export const __version__ = '3.8.0';
 
 export const SHR_CONFIG = parseShrConfigYaml(rawConfigYaml);
 export const APP_DEFAULTS = SHR_CONFIG.app;
@@ -230,6 +230,7 @@ export function AppProvider({ children }) {
     const [homeSearchVisible, setHomeSearchVisible] = useState(false);
     const [homeSearchStr, setHomeSearchStr] = useState('');
     const [homeModalVisible, setHomeModalVisible] = useState(false);
+    const [editMode, setEditMode] = useState(false);
     const [activeDbLabel, setActiveDbLabel] = useState(APP_DEFAULTS.default_db_label);
     const [dbRevision, setDbRevision] = useState(0);
     const bumpDbRevision = () => setDbRevision((r) => r + 1);
@@ -403,6 +404,8 @@ export function AppProvider({ children }) {
                 setHomeSearchStr,
                 homeModalVisible,
                 setHomeModalVisible,
+                editMode,
+                setEditMode,
                 activeDbLabel,
                 setActiveDbLabel,
                 dbRevision,

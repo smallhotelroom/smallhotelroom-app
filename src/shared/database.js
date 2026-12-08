@@ -1,6 +1,6 @@
 /**
  * @file src/shared/database.js
- * @version 3.8.1
+ * @version 3.9.0
  */
 import * as sqlJsModule from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -10,10 +10,11 @@ import {
     UPDATE_BANDS_HAS_CHORDS_SQL,
     inspectDatabase,
     mergeDatabasesInPriorityOrder,
+    normalizeSearchText,
     populateDatabaseMeta,
 } from './dbMerger';
 
-export const __version__ = '3.8.1';
+export const __version__ = '3.9.0';
 
 const initSqlJs = sqlJsModule.default || sqlJsModule;
 
@@ -22,6 +23,9 @@ const IDB_STORE = 'db_packs';
 const IDB_KEY_STACK = 'db_layer_stack_v1';
 const IDB_KEY_MERGED_CACHE = 'db_merged_cache_v1';
 const IDB_KEY_ACTIVE_LABEL = 'db_active_label_v1';
+
+const USER_PLAYLISTS_STORAGE_KEY = 'shr_user_playlists_v1';
+const PLAYLIST_ORDER_STORAGE_KEY = 'shr_playlist_order_v1';
 
 let sqlPromise = null;
 let dbInstance = null;
@@ -93,6 +97,195 @@ async function idbClear() {
         });
     } catch (err) {
         console.error('IndexedDB clear error:', err);
+    }
+}
+
+// --- User Playlists & Custom Manual Order (Persistent JSON layered onto SQLite) ---
+
+export function getUserPlaylists() {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+        const raw = localStorage.getItem(USER_PLAYLISTS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function saveUserPlaylists(list) {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(USER_PLAYLISTS_STORAGE_KEY, JSON.stringify(list));
+}
+
+export function isUserPlaylistName(name) {
+    const target = normalizeSearchText(name);
+    if (!target) return false;
+    return getUserPlaylists().some((p) => normalizeSearchText(p.name) === target);
+}
+
+export function getCustomPlaylistOrder() {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+        const raw = localStorage.getItem(PLAYLIST_ORDER_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+export function saveCustomPlaylistOrder(orderedNames) {
+    if (typeof localStorage === 'undefined') return;
+    const cleaned = (orderedNames || []).map((n) => String(n || '').trim()).filter(Boolean);
+    localStorage.setItem(PLAYLIST_ORDER_STORAGE_KEY, JSON.stringify(cleaned));
+}
+
+function applyUserPlaylistsToDb(db) {
+    if (!db) return db;
+    const userPlaylists = getUserPlaylists();
+    if (userPlaylists.length === 0) return db;
+
+    const queryOne = (sql, params = []) => {
+        const stmt = db.prepare(sql);
+        stmt.bind(params);
+        const row = stmt.step() ? stmt.getAsObject() : null;
+        stmt.free();
+        return row;
+    };
+
+    try {
+        db.run('BEGIN TRANSACTION;');
+        for (const upl of userPlaylists) {
+            const cleanName = String(upl?.name || '').trim();
+            if (!cleanName) continue;
+            const norm = normalizeSearchText(cleanName);
+
+            let plRow = queryOne(
+                'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
+                [cleanName]
+            );
+            let plId = plRow?.id;
+            if (!plId) {
+                db.run('INSERT INTO playlists (name, search_norm) VALUES (?, ?);', [
+                    cleanName,
+                    norm,
+                ]);
+                plId = queryOne('SELECT last_insert_rowid() AS id;')?.id;
+            }
+            if (!plId || !Array.isArray(upl.songRefs)) continue;
+
+            for (const ref of upl.songRefs) {
+                let songRow = null;
+                if (ref.content_hash) {
+                    songRow = queryOne(
+                        'SELECT id FROM songs WHERE content_hash = ? LIMIT 1;',
+                        [ref.content_hash]
+                    );
+                }
+                if (!songRow && ref.name && ref.band_name) {
+                    songRow = queryOne(
+                        `SELECT songs.id FROM songs
+                         INNER JOIN bands ON songs.band_id = bands.id
+                         WHERE LOWER(songs.name) = LOWER(?) AND LOWER(bands.name) = LOWER(?)
+                         LIMIT 1;`,
+                        [ref.name, ref.band_name]
+                    );
+                }
+                if (!songRow) continue;
+
+                const exists = queryOne(
+                    'SELECT 1 AS ok FROM playlists_songs WHERE playlist_id = ? AND song_id = ? LIMIT 1;',
+                    [plId, songRow.id]
+                );
+                if (!exists) {
+                    db.run(
+                        'INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);',
+                        [plId, songRow.id]
+                    );
+                }
+            }
+        }
+        db.run('COMMIT;');
+    } catch (err) {
+        try {
+            db.run('ROLLBACK;');
+        } catch {}
+        console.error('Failed to hydrate user playlists:', err);
+    }
+
+    return db;
+}
+
+export async function createUserPlaylist(rawName) {
+    const cleanName = String(rawName || '').trim();
+    if (!cleanName) {
+        throw new Error('Playlist name cannot be empty.');
+    }
+
+    const db = await initDatabase();
+    const stmt = db.prepare(
+        'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;'
+    );
+    stmt.bind([cleanName]);
+    const alreadyExists = stmt.step();
+    stmt.free();
+
+    if (alreadyExists) {
+        throw new Error(`A playlist named "${cleanName}" already exists.`);
+    }
+
+    const norm = normalizeSearchText(cleanName);
+    db.run('INSERT INTO playlists (name, search_norm) VALUES (?, ?);', [cleanName, norm]);
+    const idStmt = db.prepare('SELECT last_insert_rowid() AS id;');
+    idStmt.step();
+    const newId = idStmt.getAsObject().id;
+    idStmt.free();
+
+    const list = getUserPlaylists();
+    list.push({
+        id: `upl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanName,
+        songRefs: [],
+    });
+    saveUserPlaylists(list);
+
+    const customOrder = getCustomPlaylistOrder();
+    if (customOrder.length > 0 && !customOrder.includes(cleanName)) {
+        saveCustomPlaylistOrder([...customOrder, cleanName]);
+    }
+
+    return { id: newId, name: cleanName };
+}
+
+export async function deleteUserPlaylist(rawName) {
+    const cleanName = String(rawName || '').trim();
+    if (!cleanName) return;
+
+    const targetNorm = normalizeSearchText(cleanName);
+    const list = getUserPlaylists().filter(
+        (p) => normalizeSearchText(p.name) !== targetNorm
+    );
+    saveUserPlaylists(list);
+
+    const customOrder = getCustomPlaylistOrder().filter(
+        (n) => normalizeSearchText(n) !== targetNorm
+    );
+    if (customOrder.length > 0) {
+        saveCustomPlaylistOrder(customOrder);
+    }
+
+    const db = await initDatabase();
+    const stmt = db.prepare(
+        'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;'
+    );
+    stmt.bind([cleanName]);
+    const row = stmt.step() ? stmt.getAsObject() : null;
+    stmt.free();
+
+    if (row?.id) {
+        db.run('DELETE FROM playlists_songs WHERE playlist_id = ?;', [row.id]);
+        db.run('DELETE FROM playlists WHERE id = ?;', [row.id]);
     }
 }
 
@@ -170,6 +363,10 @@ function ensureSchemaColumns(db) {
     populateDatabaseMeta(db);
     db.run('COMMIT;');
     return db;
+}
+
+function prepareActiveDatabase(db) {
+    return applyUserPlaylistsToDb(ensureSchemaColumns(db));
 }
 
 function computeStackLabel(stack) {
@@ -263,14 +460,15 @@ export async function rebuildMergedDatabase(providedStack = null) {
     if (enabledLayers.length === 1 && enabledLayers[0].builtin) {
         await idbDelete(IDB_KEY_MERGED_CACHE);
         const defaultBytes = await fetchDefaultDbBytes();
-        dbInstance = ensureSchemaColumns(new SQL.Database(defaultBytes));
+        dbInstance = prepareActiveDatabase(new SQL.Database(defaultBytes));
         return dbInstance;
     }
 
     if (enabledLayers.length === 1 && !enabledLayers[0].builtin && enabledLayers[0].bytes) {
         const singleBytes = enabledLayers[0].bytes;
-        dbInstance = ensureSchemaColumns(new SQL.Database(singleBytes));
-        await idbSet(IDB_KEY_MERGED_CACHE, dbInstance.export());
+        const baseDb = ensureSchemaColumns(new SQL.Database(singleBytes));
+        await idbSet(IDB_KEY_MERGED_CACHE, baseDb.export());
+        dbInstance = applyUserPlaylistsToDb(baseDb);
         return dbInstance;
     }
 
@@ -282,9 +480,10 @@ export async function rebuildMergedDatabase(providedStack = null) {
                 openedDbs.push(new SQL.Database(bytes));
             }
         }
-        dbInstance = mergeDatabasesInPriorityOrder(SQL, openedDbs, 'runtime-merged');
-        const exportedMerged = dbInstance.export();
+        const mergedDb = mergeDatabasesInPriorityOrder(SQL, openedDbs, 'runtime-merged');
+        const exportedMerged = mergedDb.export();
         await idbSet(IDB_KEY_MERGED_CACHE, exportedMerged);
+        dbInstance = applyUserPlaylistsToDb(mergedDb);
     } finally {
         for (const d of openedDbs) {
             d.close();
@@ -301,7 +500,7 @@ export async function initDatabase(customUint8Array = null) {
         if (dbInstance) {
             dbInstance.close();
         }
-        dbInstance = ensureSchemaColumns(new SQL.Database(customUint8Array));
+        dbInstance = prepareActiveDatabase(new SQL.Database(customUint8Array));
         return dbInstance;
     }
 
@@ -313,7 +512,7 @@ export async function initDatabase(customUint8Array = null) {
         initPromise = (async () => {
             const cachedMergedBytes = await idbGet(IDB_KEY_MERGED_CACHE);
             if (cachedMergedBytes && cachedMergedBytes instanceof Uint8Array) {
-                dbInstance = ensureSchemaColumns(new SQL.Database(cachedMergedBytes));
+                dbInstance = prepareActiveDatabase(new SQL.Database(cachedMergedBytes));
                 return dbInstance;
             }
 
@@ -322,14 +521,14 @@ export async function initDatabase(customUint8Array = null) {
                 const enabled = stack.filter((l) => l.enabled);
                 if (enabled.length === 1 && enabled[0].builtin) {
                     const defaultBytes = await fetchDefaultDbBytes();
-                    dbInstance = ensureSchemaColumns(new SQL.Database(defaultBytes));
+                    dbInstance = prepareActiveDatabase(new SQL.Database(defaultBytes));
                     return dbInstance;
                 }
                 return await rebuildMergedDatabase(stack);
             }
 
             const defaultBytes = await fetchDefaultDbBytes();
-            dbInstance = ensureSchemaColumns(new SQL.Database(defaultBytes));
+            dbInstance = prepareActiveDatabase(new SQL.Database(defaultBytes));
             return dbInstance;
         })().finally(() => {
             initPromise = null;

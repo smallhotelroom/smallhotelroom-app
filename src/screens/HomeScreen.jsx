@@ -1,25 +1,36 @@
 /**
  * @file src/screens/HomeScreen.jsx
- * @version 3.14.0
+ * @version 3.15.0
  * Canonical SHR HomeScreen layout:
  * 1) Header: Left { Menu (3 bars -> Settings), SHR } | Right { Metronome, Tuner, DarkMode, Search, MoreVertical (3 dots) }
- * 2) Top Tab Bar: PLAYLISTS | BANDS | SONGS + far-right global List/Grid toggle (tap icon or active tab to toggle)
- * 3) Infinite scroll list/grid + Persistent per-mode pinch-to-zoom + Horizontal swipe between tabs + Contextual 3-dots Sort Order Modal + Pixel-perfect scroll restoration
+ * 2) Top Tab Bar: PLAYLISTS (long-press -> Reorder / + New Playlist...) | BANDS | SONGS + far-right global List/Grid toggle
+ * 3) Infinite scroll list/grid + Persistent per-mode pinch-to-zoom + Horizontal swipe between tabs + Edit Mode (create/delete/reorder playlists) + Contextual 3-dots Sort & Edit Modal + Pixel-perfect scroll restoration
  * 4) Shared SearchBar with Google-dork filter chips on the Songs tab (lyrics searched via `lyrics:`)
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
+    ArrowDown,
+    ArrowUp,
     LayoutGrid,
     List,
     Menu,
     Moon,
     MoreVertical,
+    Pencil,
+    Plus,
     Search,
     Sun,
+    Trash2,
 } from 'lucide-react';
 import SearchBar from '../components/SearchBar';
-import executeQuery from '../shared/database';
-import { buildMultiTokenSearchClause } from '../shared/dbMerger';
+import executeQuery, {
+    createUserPlaylist,
+    deleteUserPlaylist,
+    getCustomPlaylistOrder,
+    isUserPlaylistName,
+    saveCustomPlaylistOrder,
+} from '../shared/database';
+import { buildMultiTokenSearchClause, normalizeSearchText } from '../shared/dbMerger';
 import {
     AppContext,
     GRID_SCALE_MAX,
@@ -34,7 +45,7 @@ import {
     subscribeMetronomeState,
 } from '../shared/audioEngine';
 
-export const __version__ = '3.14.0';
+export const __version__ = '3.15.0';
 
 const PAGE_SIZE = 80;
 const TAB_ORDER = ['Playlists', 'Bands', 'Songs'];
@@ -87,10 +98,13 @@ export default function HomeScreen({ onNavigate }) {
         setHomeSearchStr,
         homeModalVisible,
         setHomeModalVisible,
+        editMode,
+        setEditMode,
         darkMode,
         setDarkMode,
         hideCrawlerTabsEnabled = true,
         dbRevision,
+        bumpDbRevision,
         listViewMode = 'list',
         toggleListViewMode,
         listScale = 1,
@@ -98,6 +112,14 @@ export default function HomeScreen({ onNavigate }) {
         gridScale = 1,
         setGridScale,
     } = useContext(AppContext);
+
+    const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
+    const [newPlaylistModalVisible, setNewPlaylistModalVisible] = useState(false);
+    const [newPlaylistName, setNewPlaylistName] = useState('');
+    const [newPlaylistError, setNewPlaylistError] = useState('');
+
+    const longPressTimerRef = useRef(null);
+    const longPressTriggeredRef = useRef(false);
 
     const isGridView = listViewMode === 'grid';
     const currentOrder = tabOrders[currentTab] || 'ASC';
@@ -113,7 +135,7 @@ export default function HomeScreen({ onNavigate }) {
     );
 
     const swipeHandlers = useHorizontalSwipe({
-        enabled: !homeModalVisible,
+        enabled: !homeModalVisible && !newPlaylistModalVisible && !playlistMenuOpen && !editMode,
         onSwipeLeft: () => {
             const idx = TAB_ORDER.indexOf(currentTab);
             if (idx >= 0 && idx < TAB_ORDER.length - 1) {
@@ -158,7 +180,28 @@ export default function HomeScreen({ onNavigate }) {
         return subscribeMetronomeState((st) => setMetroState(st));
     }, []);
 
+    const clearLongPressTimer = () => {
+        if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+        }
+    };
+
+    const handlePlaylistTabPointerDown = () => {
+        longPressTriggeredRef.current = false;
+        clearLongPressTimer();
+        longPressTimerRef.current = setTimeout(() => {
+            longPressTriggeredRef.current = true;
+            setPlaylistMenuOpen(true);
+        }, 450);
+    };
+
     const handleTabClick = (tabName) => {
+        if (tabName === 'Playlists' && longPressTriggeredRef.current) {
+            longPressTriggeredRef.current = false;
+            return;
+        }
+        setPlaylistMenuOpen(false);
         if (currentTab === tabName) {
             toggleListViewMode();
             return;
@@ -169,6 +212,55 @@ export default function HomeScreen({ onNavigate }) {
     const handleSelectSortOrder = (nextOrder) => {
         setTabOrders({ ...tabOrders, [currentTab]: nextOrder });
         setHomeModalVisible(false);
+    };
+
+    const openNewPlaylistModal = () => {
+        setPlaylistMenuOpen(false);
+        setHomeModalVisible(false);
+        setNewPlaylistName('');
+        setNewPlaylistError('');
+        setNewPlaylistModalVisible(true);
+    };
+
+    const handleCreatePlaylist = async (e) => {
+        e.preventDefault();
+        setNewPlaylistError('');
+        try {
+            await createUserPlaylist(newPlaylistName);
+            setNewPlaylistModalVisible(false);
+            setNewPlaylistName('');
+            setCurrentTab('Playlists');
+            bumpDbRevision();
+        } catch (err) {
+            setNewPlaylistError(err?.message || 'Could not create playlist.');
+        }
+    };
+
+    const handleDeletePlaylist = async (e, playlistName) => {
+        e.stopPropagation();
+        if (!window.confirm(`Delete playlist "${playlistName}"?`)) {
+            return;
+        }
+        try {
+            await deleteUserPlaylist(playlistName);
+            bumpDbRevision();
+        } catch (err) {
+            console.error(err);
+        }
+    };
+
+    const handleMovePlaylist = (e, idx, direction) => {
+        e.stopPropagation();
+        const targetIdx = idx + direction;
+        if (targetIdx < 0 || targetIdx >= items.length) return;
+        const nextItems = [...items];
+        const [moved] = nextItems.splice(idx, 1);
+        nextItems.splice(targetIdx, 0, moved);
+        setItems(nextItems);
+        saveCustomPlaylistOrder(nextItems.map((p) => p.name));
+        if (currentOrder !== 'Custom') {
+            setTabOrders({ ...tabOrders, Playlists: 'Custom' });
+        }
     };
 
     useEffect(() => {
@@ -192,7 +284,7 @@ export default function HomeScreen({ onNavigate }) {
                     params = searchParams;
 
                     const orderClause =
-                        currentOrder === 'Original'
+                        currentOrder === 'Original' || currentOrder === 'Custom'
                             ? 'ORDER BY playlists.id ASC'
                             : `ORDER BY LOWER(playlists.name) ${currentOrder}`;
 
@@ -248,8 +340,29 @@ export default function HomeScreen({ onNavigate }) {
                 }
 
                 const res = await executeQuery(sql, params);
+                let rows = res.rows._array;
+
+                if (currentTab === 'Playlists' && currentOrder === 'Custom') {
+                    const savedOrder = getCustomPlaylistOrder();
+                    if (savedOrder.length > 0) {
+                        const orderMap = new Map(
+                            savedOrder.map((name, idx) => [normalizeSearchText(name), idx])
+                        );
+                        rows = [...rows].sort((a, b) => {
+                            const ia = orderMap.has(normalizeSearchText(a.name))
+                                ? orderMap.get(normalizeSearchText(a.name))
+                                : Number.MAX_SAFE_INTEGER;
+                            const ib = orderMap.has(normalizeSearchText(b.name))
+                                ? orderMap.get(normalizeSearchText(b.name))
+                                : Number.MAX_SAFE_INTEGER;
+                            if (ia !== ib) return ia - ib;
+                            return a.id - b.id;
+                        });
+                    }
+                }
+
                 if (isMounted) {
-                    setItems(res.rows._array);
+                    setItems(rows);
                 }
             } catch (err) {
                 console.error(err);
@@ -299,6 +412,7 @@ export default function HomeScreen({ onNavigate }) {
         currentTab === 'Playlists'
             ? [
                   { id: 'Original', label: 'Original Order' },
+                  { id: 'Custom', label: 'Custom Order' },
                   { id: 'ASC', label: 'A → Z (Ascending)' },
                   { id: 'DESC', label: 'Z → A (Descending)' },
               ]
@@ -391,6 +505,53 @@ export default function HomeScreen({ onNavigate }) {
         }
     };
 
+    const renderPlaylistEditControls = (item, idx) => {
+        const canDelete = isUserPlaylistName(item.name);
+        return (
+            <div
+                style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    marginLeft: 'auto',
+                    flexShrink: 0,
+                }}
+                onClick={(e) => e.stopPropagation()}>
+                <button
+                    type="button"
+                    className="icon-btn"
+                    title="Move Up"
+                    disabled={idx === 0}
+                    style={{ padding: 4, opacity: idx === 0 ? 0.35 : 1 }}
+                    onClick={(e) => handleMovePlaylist(e, idx, -1)}>
+                    <ArrowUp size={16} />
+                </button>
+                <button
+                    type="button"
+                    className="icon-btn"
+                    title="Move Down"
+                    disabled={idx === items.length - 1}
+                    style={{
+                        padding: 4,
+                        opacity: idx === items.length - 1 ? 0.35 : 1,
+                    }}
+                    onClick={(e) => handleMovePlaylist(e, idx, 1)}>
+                    <ArrowDown size={16} />
+                </button>
+                {canDelete && (
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        title="Delete Playlist"
+                        style={{ padding: 4, color: '#dc2626' }}
+                        onClick={(e) => handleDeletePlaylist(e, item.name)}>
+                        <Trash2 size={16} />
+                    </button>
+                )}
+            </div>
+        );
+    };
+
     return (
         <>
             <header className="app-header">
@@ -451,8 +612,17 @@ export default function HomeScreen({ onNavigate }) {
 
                     <button
                         className="icon-btn"
-                        title="Sort Options"
-                        onClick={() => setHomeModalVisible(true)}>
+                        title="Options & Edit Mode"
+                        onClick={() => setHomeModalVisible(true)}
+                        style={
+                            editMode
+                                ? {
+                                      color: 'var(--accent-color)',
+                                      background: 'rgba(var(--accent-rgb, 37, 99, 235), 0.14)',
+                                      borderRadius: 8,
+                                  }
+                                : undefined
+                        }>
                         <MoreVertical size={20} />
                     </button>
                 </div>
@@ -475,6 +645,7 @@ export default function HomeScreen({ onNavigate }) {
             <nav
                 className="tabs-bar"
                 style={{
+                    position: 'relative',
                     display: 'grid',
                     gridTemplateColumns: '1fr 1fr 1fr auto',
                     borderBottom: '1px solid var(--border-color)',
@@ -483,17 +654,35 @@ export default function HomeScreen({ onNavigate }) {
                 }}>
                 {TAB_ORDER.map((tabName) => {
                     const isActive = currentTab === tabName;
+                    const isPlaylistsTab = tabName === 'Playlists';
                     return (
                         <button
                             key={tabName}
                             type="button"
                             className={`tab-btn ${isActive ? 'active' : ''}`}
                             title={
-                                isActive
-                                    ? `Switch to ${isGridView ? 'list' : 'grid'} view`
-                                    : tabName
+                                isPlaylistsTab
+                                    ? 'Tap to open/toggle view · Long-press for playlist actions'
+                                    : isActive
+                                      ? `Switch to ${isGridView ? 'list' : 'grid'} view`
+                                      : tabName
                             }
                             onClick={() => handleTabClick(tabName)}
+                            onPointerDown={
+                                isPlaylistsTab ? handlePlaylistTabPointerDown : undefined
+                            }
+                            onPointerUp={isPlaylistsTab ? clearLongPressTimer : undefined}
+                            onPointerLeave={isPlaylistsTab ? clearLongPressTimer : undefined}
+                            onPointerCancel={isPlaylistsTab ? clearLongPressTimer : undefined}
+                            onContextMenu={
+                                isPlaylistsTab
+                                    ? (e) => {
+                                          e.preventDefault();
+                                          clearLongPressTimer();
+                                          setPlaylistMenuOpen(true);
+                                      }
+                                    : undefined
+                            }
                             style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -512,6 +701,7 @@ export default function HomeScreen({ onNavigate }) {
                                 letterSpacing: '0.03em',
                                 textTransform: 'uppercase',
                                 cursor: 'pointer',
+                                userSelect: 'none',
                             }}>
                             {tabName}
                         </button>
@@ -539,7 +729,135 @@ export default function HomeScreen({ onNavigate }) {
                         <List size={16} aria-hidden="true" />
                     )}
                 </button>
+
+                {/* Long-press dropdown under Playlists tab */}
+                {playlistMenuOpen && (
+                    <>
+                        <div
+                            style={{
+                                position: 'fixed',
+                                inset: 0,
+                                zIndex: 1000,
+                            }}
+                            onClick={() => setPlaylistMenuOpen(false)}
+                        />
+                        <div
+                            style={{
+                                position: 'absolute',
+                                top: '100%',
+                                left: 8,
+                                marginTop: 4,
+                                minWidth: 185,
+                                borderRadius: 10,
+                                border: '1px solid var(--border-color)',
+                                background: 'var(--bg-surface)',
+                                boxShadow: '0 8px 24px rgba(0,0,0,0.22)',
+                                padding: 6,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 4,
+                                zIndex: 1001,
+                            }}>
+                            <button
+                                type="button"
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    padding: '9px 10px',
+                                    borderRadius: 7,
+                                    border: 'none',
+                                    background: 'transparent',
+                                    color: 'var(--text-primary)',
+                                    fontWeight: 600,
+                                    fontSize: '0.88rem',
+                                    textAlign: 'left',
+                                    cursor: 'pointer',
+                                }}
+                                onClick={() => {
+                                    setPlaylistMenuOpen(false);
+                                    setCurrentTab('Playlists');
+                                    setEditMode(true);
+                                    if (currentOrder !== 'Custom') {
+                                        setTabOrders({ ...tabOrders, Playlists: 'Custom' });
+                                    }
+                                }}>
+                                <Pencil size={15} />
+                                Reorder
+                            </button>
+                            <button
+                                type="button"
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    padding: '9px 10px',
+                                    borderRadius: 7,
+                                    border: 'none',
+                                    background: 'transparent',
+                                    color: 'var(--accent-color)',
+                                    fontWeight: 700,
+                                    fontSize: '0.88rem',
+                                    textAlign: 'left',
+                                    cursor: 'pointer',
+                                }}
+                                onClick={openNewPlaylistModal}>
+                                <Plus size={15} />
+                                New Playlist...
+                            </button>
+                        </div>
+                    </>
+                )}
             </nav>
+
+            {editMode && (
+                <div
+                    style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '8px 14px',
+                        borderBottom: '1px solid var(--border-color)',
+                        background: 'rgba(var(--accent-rgb, 37, 99, 235), 0.1)',
+                        fontSize: '0.84rem',
+                        flexShrink: 0,
+                    }}>
+                    <span style={{ fontWeight: 700, color: 'var(--accent-color)' }}>
+                        Edit Mode
+                    </span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        {currentTab === 'Playlists' && (
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    padding: '5px 10px',
+                                    fontSize: '0.8rem',
+                                }}
+                                onClick={openNewPlaylistModal}>
+                                <Plus size={14} /> New Playlist...
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            style={{
+                                padding: '5px 10px',
+                                fontSize: '0.8rem',
+                                background: 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border-color)',
+                            }}
+                            onClick={() => setEditMode(false)}>
+                            Done
+                        </button>
+                    </div>
+                </div>
+            )}
 
             <main
                 ref={scrollRef}
@@ -558,7 +876,18 @@ export default function HomeScreen({ onNavigate }) {
                                     style={gridCardStyle}
                                     onClick={() => handleItemActivate(item, idx)}
                                     onKeyDown={(e) => handleCardKeyDown(e, item, idx)}>
-                                    <div style={{ fontWeight: 700 }}>{item.name}</div>
+                                    <div
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            gap: 6,
+                                        }}>
+                                        <div style={{ fontWeight: 700 }}>{item.name}</div>
+                                        {editMode &&
+                                            currentTab === 'Playlists' &&
+                                            renderPlaylistEditControls(item, idx)}
+                                    </div>
                                     {currentTab === 'Songs' && item.band_name && (
                                         <div
                                             style={{
@@ -573,7 +902,24 @@ export default function HomeScreen({ onNavigate }) {
                             );
                         }
 
-                        if (currentTab === 'Playlists' || currentTab === 'Bands') {
+                        if (currentTab === 'Playlists') {
+                            return (
+                                <div
+                                    key={item.id}
+                                    className="list-item"
+                                    style={{
+                                        ...listRowStyle,
+                                        fontWeight: 700,
+                                        flexWrap: 'nowrap',
+                                    }}
+                                    onClick={() => handleItemActivate(item, idx)}>
+                                    <span style={{ flex: 1 }}>{item.name}</span>
+                                    {editMode && renderPlaylistEditControls(item, idx)}
+                                </div>
+                            );
+                        }
+
+                        if (currentTab === 'Bands') {
                             return (
                                 <div
                                     key={item.id}
@@ -608,12 +954,73 @@ export default function HomeScreen({ onNavigate }) {
                     <div
                         className="modal-card"
                         onClick={(e) => e.stopPropagation()}>
+                        {/* General Edit Mode Switch */}
+                        <div
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                paddingBottom: 12,
+                                marginBottom: 12,
+                                borderBottom: '1px solid var(--border-color)',
+                            }}>
+                            <div
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    fontWeight: 700,
+                                }}>
+                                <Pencil size={16} />
+                                Edit Mode
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setEditMode(!editMode);
+                                    setHomeModalVisible(false);
+                                }}
+                                style={{
+                                    padding: '5px 12px',
+                                    borderRadius: 999,
+                                    border: '1px solid var(--border-color)',
+                                    fontWeight: 700,
+                                    fontSize: '0.8rem',
+                                    background: editMode
+                                        ? 'var(--accent-color)'
+                                        : 'var(--bg-primary)',
+                                    color: editMode ? '#ffffff' : 'var(--text-primary)',
+                                    cursor: 'pointer',
+                                }}>
+                                {editMode ? 'ON' : 'OFF'}
+                            </button>
+                        </div>
+
+                        {currentTab === 'Playlists' && (
+                            <div style={{ marginBottom: 14 }}>
+                                <button
+                                    type="button"
+                                    className="btn-primary"
+                                    style={{
+                                        width: '100%',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 6,
+                                        padding: '10px 14px',
+                                    }}
+                                    onClick={openNewPlaylistModal}>
+                                    <Plus size={16} /> New Playlist...
+                                </button>
+                            </div>
+                        )}
+
                         <div
                             style={{
                                 fontWeight: 700,
-                                marginBottom: 12,
-                                paddingBottom: 10,
-                                borderBottom: '1px solid var(--border-color)',
+                                marginBottom: 10,
+                                fontSize: '0.9rem',
+                                color: 'var(--text-secondary)',
                             }}>
                             Sort {currentTab}
                         </div>
@@ -656,6 +1063,81 @@ export default function HomeScreen({ onNavigate }) {
                                 Close
                             </button>
                         </div>
+                    </div>
+                </div>
+            )}
+
+            {newPlaylistModalVisible && (
+                <div
+                    className="modal-backdrop"
+                    onClick={() => setNewPlaylistModalVisible(false)}>
+                    <div
+                        className="modal-card"
+                        onClick={(e) => e.stopPropagation()}>
+                        <div
+                            style={{
+                                fontWeight: 700,
+                                marginBottom: 12,
+                                paddingBottom: 10,
+                                borderBottom: '1px solid var(--border-color)',
+                            }}>
+                            New Playlist
+                        </div>
+                        <form onSubmit={handleCreatePlaylist}>
+                            <input
+                                type="text"
+                                autoFocus
+                                placeholder="Playlist name..."
+                                value={newPlaylistName}
+                                onChange={(e) => {
+                                    setNewPlaylistName(e.target.value);
+                                    if (newPlaylistError) setNewPlaylistError('');
+                                }}
+                                style={{
+                                    width: '100%',
+                                    padding: '10px 12px',
+                                    borderRadius: 8,
+                                    border: '1px solid var(--border-color)',
+                                    background: 'var(--bg-primary)',
+                                    color: 'var(--text-primary)',
+                                    fontSize: '0.95rem',
+                                    boxSizing: 'border-box',
+                                    marginBottom: newPlaylistError ? 8 : 14,
+                                }}
+                            />
+                            {newPlaylistError && (
+                                <div
+                                    style={{
+                                        color: '#dc2626',
+                                        fontSize: '0.82rem',
+                                        fontWeight: 600,
+                                        marginBottom: 12,
+                                    }}>
+                                    {newPlaylistError}
+                                </div>
+                            )}
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    justifyContent: 'flex-end',
+                                    gap: 8,
+                                }}>
+                                <button
+                                    type="button"
+                                    className="btn-primary"
+                                    style={{
+                                        background: 'var(--bg-primary)',
+                                        color: 'var(--text-primary)',
+                                        border: '1px solid var(--border-color)',
+                                    }}
+                                    onClick={() => setNewPlaylistModalVisible(false)}>
+                                    Cancel
+                                </button>
+                                <button type="submit" className="btn-primary">
+                                    Create
+                                </button>
+                            </div>
+                        </form>
                     </div>
                 </div>
             )}
