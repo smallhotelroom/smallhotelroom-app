@@ -1,6 +1,6 @@
 /**
  * @file src/App.jsx
- * @version 2.7.1
+ * @version 2.8.0
  */
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
@@ -15,7 +15,7 @@ import SettingsScreen from './screens/SettingsScreen';
 import TunerScreen from './screens/TunerScreen';
 import MetronomeScreen from './screens/MetronomeScreen';
 
-export const __version__ = '2.7.1';
+export const __version__ = '2.8.0';
 
 const SCREEN_TO_PATH = {
     Home: '/',
@@ -84,6 +84,14 @@ function AppShell() {
     const navigate = ({ screen, params = {} }) => {
         setNavStack((prev) => [...prev, { screen, params }]);
         syncBrowserUrl(screen);
+    };
+
+    const replaceRoute = ({ screen, params = {} }) => {
+        setNavStack((prev) => {
+            if (prev.length === 0) return [{ screen, params }];
+            return [...prev.slice(0, -1), { screen, params }];
+        });
+        syncBrowserUrl(screen, { replace: true });
     };
 
     const goBack = () => {
@@ -238,6 +246,7 @@ function AppShell() {
                 <PlaylistScreen
                     routeParams={currentRoute.params}
                     onNavigate={navigate}
+                    onReplace={replaceRoute}
                     onBack={goBack}
                 />
             )}
@@ -245,6 +254,7 @@ function AppShell() {
                 <BandScreen
                     routeParams={currentRoute.params}
                     onNavigate={navigate}
+                    onReplace={replaceRoute}
                     onBack={goBack}
                 />
             )}
@@ -252,6 +262,7 @@ function AppShell() {
                 <SongScreen
                     routeParams={currentRoute.params}
                     onNavigate={navigate}
+                    onReplace={replaceRoute}
                     onBack={goBack}
                 />
             )}

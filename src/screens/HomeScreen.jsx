@@ -1,10 +1,10 @@
 /**
  * @file src/screens/HomeScreen.jsx
- * @version 3.13.1
+ * @version 3.14.0
  * Canonical SHR HomeScreen layout:
  * 1) Header: Left { Menu (3 bars -> Settings), SHR } | Right { Metronome, Tuner, DarkMode, Search, MoreVertical (3 dots) }
  * 2) Top Tab Bar: PLAYLISTS | BANDS | SONGS + far-right global List/Grid toggle (tap icon or active tab to toggle)
- * 3) Infinite scroll list/grid + Persistent per-mode pinch-to-zoom + Contextual 3-dots Sort Order Modal + Pixel-perfect scroll restoration
+ * 3) Infinite scroll list/grid + Persistent per-mode pinch-to-zoom + Horizontal swipe between tabs + Contextual 3-dots Sort Order Modal + Pixel-perfect scroll restoration
  * 4) Shared SearchBar with Google-dork filter chips on the Songs tab (lyrics searched via `lyrics:`)
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
@@ -28,14 +28,16 @@ import {
     LIST_SCALE_MIN,
 } from '../shared/AppContext';
 import usePinchZoom from '../shared/usePinchZoom';
+import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 import {
     getMetronomeState,
     subscribeMetronomeState,
 } from '../shared/audioEngine';
 
-export const __version__ = '3.13.1';
+export const __version__ = '3.14.0';
 
 const PAGE_SIZE = 80;
+const TAB_ORDER = ['Playlists', 'Bands', 'Songs'];
 const homeScrollCache = new Map();
 
 export function MetronomeIcon({ size = 20 }) {
@@ -109,6 +111,40 @@ export default function HomeScreen({ onNavigate }) {
             max: isGridView ? GRID_SCALE_MAX : LIST_SCALE_MAX,
         }
     );
+
+    const swipeHandlers = useHorizontalSwipe({
+        enabled: !homeModalVisible,
+        onSwipeLeft: () => {
+            const idx = TAB_ORDER.indexOf(currentTab);
+            if (idx >= 0 && idx < TAB_ORDER.length - 1) {
+                setCurrentTab(TAB_ORDER[idx + 1]);
+            }
+        },
+        onSwipeRight: () => {
+            const idx = TAB_ORDER.indexOf(currentTab);
+            if (idx > 0) {
+                setCurrentTab(TAB_ORDER[idx - 1]);
+            }
+        },
+    });
+
+    const combinedTouchHandlers = {
+        onTouchStart: (e) => {
+            pinchHandlers.onTouchStart?.(e);
+            swipeHandlers.onTouchStart?.(e);
+        },
+        onTouchMove: (e) => {
+            pinchHandlers.onTouchMove?.(e);
+        },
+        onTouchEnd: (e) => {
+            pinchHandlers.onTouchEnd?.(e);
+            swipeHandlers.onTouchEnd?.(e);
+        },
+        onTouchCancel: (e) => {
+            pinchHandlers.onTouchCancel?.(e);
+            swipeHandlers.onTouchCancel?.(e);
+        },
+    };
 
     const [items, setItems] = useState([]);
     const [visibleCount, setVisibleCount] = useState(() => {
@@ -309,13 +345,15 @@ export default function HomeScreen({ onNavigate }) {
         gap: '0 6px',
     };
 
-    const handleItemActivate = (item) => {
+    const handleItemActivate = (item, idx) => {
         if (currentTab === 'Playlists') {
             onNavigate({
                 screen: 'Playlist',
                 params: {
                     selectedPlaylistId: item.id,
                     selectedPlaylistName: item.name,
+                    siblingPlaylists: items.map((p) => ({ id: p.id, name: p.name })),
+                    currentIndex: idx,
                 },
             });
             return;
@@ -326,6 +364,8 @@ export default function HomeScreen({ onNavigate }) {
                 params: {
                     selectedBandId: item.id,
                     selectedBandName: item.name,
+                    siblingBands: items.map((b) => ({ id: b.id, name: b.name })),
+                    currentIndex: idx,
                 },
             });
             return;
@@ -335,14 +375,19 @@ export default function HomeScreen({ onNavigate }) {
             params: {
                 selectedSongId: item.id,
                 originStr: item.band_name,
+                siblingSongs: items.map((s) => ({
+                    id: s.id,
+                    originStr: s.band_name,
+                })),
+                currentIndex: idx,
             },
         });
     };
 
-    const handleCardKeyDown = (e, item) => {
+    const handleCardKeyDown = (e, item, idx) => {
         if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            handleItemActivate(item);
+            handleItemActivate(item, idx);
         }
     };
 
@@ -436,7 +481,7 @@ export default function HomeScreen({ onNavigate }) {
                     background: 'var(--bg-surface)',
                     flexShrink: 0,
                 }}>
-                {['Playlists', 'Bands', 'Songs'].map((tabName) => {
+                {TAB_ORDER.map((tabName) => {
                     const isActive = currentTab === tabName;
                     return (
                         <button
@@ -501,9 +546,9 @@ export default function HomeScreen({ onNavigate }) {
                 className="content-scroll"
                 style={{ touchAction: 'pan-y' }}
                 onScroll={handleScroll}
-                {...pinchHandlers}>
+                {...combinedTouchHandlers}>
                 <div style={isGridView ? gridContainerStyle : undefined}>
-                    {visibleItems.map((item) => {
+                    {visibleItems.map((item, idx) => {
                         if (isGridView) {
                             return (
                                 <div
@@ -511,8 +556,8 @@ export default function HomeScreen({ onNavigate }) {
                                     role="button"
                                     tabIndex={0}
                                     style={gridCardStyle}
-                                    onClick={() => handleItemActivate(item)}
-                                    onKeyDown={(e) => handleCardKeyDown(e, item)}>
+                                    onClick={() => handleItemActivate(item, idx)}
+                                    onKeyDown={(e) => handleCardKeyDown(e, item, idx)}>
                                     <div style={{ fontWeight: 700 }}>{item.name}</div>
                                     {currentTab === 'Songs' && item.band_name && (
                                         <div
@@ -534,7 +579,7 @@ export default function HomeScreen({ onNavigate }) {
                                     key={item.id}
                                     className="list-item"
                                     style={{ ...listRowStyle, fontWeight: 700 }}
-                                    onClick={() => handleItemActivate(item)}>
+                                    onClick={() => handleItemActivate(item, idx)}>
                                     {item.name}
                                 </div>
                             );
@@ -545,7 +590,7 @@ export default function HomeScreen({ onNavigate }) {
                                 key={item.id}
                                 className="list-item"
                                 style={listRowStyle}
-                                onClick={() => handleItemActivate(item)}>
+                                onClick={() => handleItemActivate(item, idx)}>
                                 <strong>{item.name}</strong>
                                 <span style={{ color: 'var(--text-secondary)' }}>
                                     [{item.band_name}]

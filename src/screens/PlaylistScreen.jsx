@@ -1,8 +1,8 @@
 /**
  * @file src/screens/PlaylistScreen.jsx
- * @version 2.10.1
+ * @version 2.11.0
  */
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ArrowLeft,
     ArrowRight,
@@ -24,14 +24,19 @@ import {
     LIST_SCALE_MIN,
 } from '../shared/AppContext';
 import usePinchZoom from '../shared/usePinchZoom';
+import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 
-export const __version__ = '2.10.1';
+export const __version__ = '2.11.0';
 
 const GRID_PAGE_SIZE = 80;
 const playlistGridScrollCache = new Map();
 
-export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
-    const { selectedPlaylistId } = routeParams;
+export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onBack }) {
+    const {
+        selectedPlaylistId,
+        siblingPlaylists = [],
+        currentIndex = -1,
+    } = routeParams;
     const {
         hideCrawlerTabsEnabled,
         listViewMode = 'list',
@@ -53,6 +58,27 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
     const isGridView = listViewMode === 'grid';
     const scrollKey = `playlist|${selectedPlaylistId}|${listViewMode}|${playlistOrderStr}|${playlistSearchStr}|${hideCrawlerTabsEnabled}`;
 
+    const resolvedIndex = useMemo(() => {
+        if (currentIndex >= 0 && currentIndex < siblingPlaylists.length) {
+            return currentIndex;
+        }
+        return siblingPlaylists.findIndex((p) => p.id === selectedPlaylistId);
+    }, [currentIndex, siblingPlaylists, selectedPlaylistId]);
+
+    const goToSiblingPlaylist = (nextIdx) => {
+        if (!onReplace || nextIdx < 0 || nextIdx >= siblingPlaylists.length) return;
+        const target = siblingPlaylists[nextIdx];
+        onReplace({
+            screen: 'Playlist',
+            params: {
+                selectedPlaylistId: target.id,
+                selectedPlaylistName: target.name,
+                siblingPlaylists,
+                currentIndex: nextIdx,
+            },
+        });
+    };
+
     const pinchHandlers = usePinchZoom(
         isGridView ? gridScale : listScale,
         isGridView ? setGridScale : setListScale,
@@ -61,6 +87,30 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
             max: isGridView ? GRID_SCALE_MAX : LIST_SCALE_MAX,
         }
     );
+
+    const swipeHandlers = useHorizontalSwipe({
+        enabled: !playlistModalVisible && siblingPlaylists.length > 1 && resolvedIndex >= 0,
+        onSwipeLeft: () => goToSiblingPlaylist(resolvedIndex + 1),
+        onSwipeRight: () => goToSiblingPlaylist(resolvedIndex - 1),
+    });
+
+    const combinedTouchHandlers = {
+        onTouchStart: (e) => {
+            pinchHandlers.onTouchStart?.(e);
+            swipeHandlers.onTouchStart?.(e);
+        },
+        onTouchMove: (e) => {
+            pinchHandlers.onTouchMove?.(e);
+        },
+        onTouchEnd: (e) => {
+            pinchHandlers.onTouchEnd?.(e);
+            swipeHandlers.onTouchEnd?.(e);
+        },
+        onTouchCancel: (e) => {
+            pinchHandlers.onTouchCancel?.(e);
+            swipeHandlers.onTouchCancel?.(e);
+        },
+    };
 
     const [visibleGridCount, setVisibleGridCount] = useState(() => {
         const saved = playlistGridScrollCache.get(scrollKey);
@@ -131,6 +181,28 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
         }
     };
 
+    const siblingSongs = useMemo(
+        () => playlistSongs.map((s) => ({ id: s.id, originStr: playlistName })),
+        [playlistSongs, playlistName]
+    );
+
+    const navigateWithSongSiblings = (navTarget) => {
+        if (navTarget?.screen === 'Song') {
+            const targetId = navTarget.params?.selectedSongId;
+            const idx = siblingSongs.findIndex((s) => s.id === targetId);
+            onNavigate({
+                ...navTarget,
+                params: {
+                    ...navTarget.params,
+                    siblingSongs,
+                    currentIndex: idx,
+                },
+            });
+            return;
+        }
+        onNavigate(navTarget);
+    };
+
     const gridMinColPx = Math.round(148 * gridScale);
     const gridGapPx = Math.max(8, Math.round(10 * gridScale));
     const gridContainerStyle = {
@@ -158,12 +230,14 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
         boxSizing: 'border-box',
     };
 
-    const openSong = (item) => {
+    const openSong = (item, idx) => {
         onNavigate({
             screen: 'Song',
             params: {
                 selectedSongId: item.id,
                 originStr: playlistName,
+                siblingSongs,
+                currentIndex: idx,
             },
         });
     };
@@ -217,19 +291,19 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
                     className="content-scroll"
                     style={{ touchAction: 'pan-y' }}
                     onScroll={handleGridScroll}
-                    {...pinchHandlers}>
+                    {...combinedTouchHandlers}>
                     <div style={gridContainerStyle}>
-                        {playlistSongs.slice(0, visibleGridCount).map((item) => (
+                        {playlistSongs.slice(0, visibleGridCount).map((item, idx) => (
                             <div
                                 key={item.id}
                                 role="button"
                                 tabIndex={0}
                                 style={gridCardStyle}
-                                onClick={() => openSong(item)}
+                                onClick={() => openSong(item, idx)}
                                 onKeyDown={(e) => {
                                     if (e.key === 'Enter' || e.key === ' ') {
                                         e.preventDefault();
-                                        openSong(item);
+                                        openSong(item, idx);
                                     }
                                 }}>
                                 <div style={{ fontWeight: 700 }}>{item.name}</div>
@@ -253,7 +327,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
                     itemHeight={getScaledSongRowHeight(listScale)}
                     scrollKey={scrollKey}
                     containerProps={{
-                        ...pinchHandlers,
+                        ...combinedTouchHandlers,
                         style: { touchAction: 'pan-y' },
                     }}
                     renderItem={(item) => (
@@ -262,7 +336,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onBack }) {
                             name={item.name}
                             band_name={item.band_name}
                             ft_band_name=""
-                            onNavigate={onNavigate}
+                            onNavigate={navigateWithSongSiblings}
                             originStr={playlistName}
                             scale={listScale}
                         />

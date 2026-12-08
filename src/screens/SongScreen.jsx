@@ -1,11 +1,12 @@
 /**
  * @file src/screens/SongScreen.jsx
- * @version 3.5.4
+ * @version 3.6.0
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Music, Sliders, Square } from 'lucide-react';
 import executeQuery from '../shared/database';
 import { AppContext } from '../shared/AppContext';
+import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 import { FREEZE_CHORDS_STORAGE_KEY } from './SettingsScreen';
 import { MetronomeIcon } from './HomeScreen';
 import AutoScrollControl from '../components/AutoScrollControl';
@@ -41,10 +42,16 @@ import {
     triggerPatternStepOnChord,
 } from '../shared/songChordPlayer';
 
-export const __version__ = '3.5.4';
+export const __version__ = '3.6.0';
 
-export default function SongScreen({ routeParams, onNavigate, onBack }) {
-    const { selectedSongId, originStr, initialLang = null } = routeParams;
+export default function SongScreen({ routeParams, onNavigate, onReplace, onBack }) {
+    const {
+        selectedSongId,
+        originStr,
+        initialLang = null,
+        siblingSongs = [],
+        currentIndex = -1,
+    } = routeParams;
     const {
         colorTheme = 'basic',
         compensateCapo = false,
@@ -92,6 +99,41 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
     const [activeBeatInChord, setActiveBeatInChord] = useState(0);
     const [activeStepInBar, setActiveStepInBar] = useState(-1);
     const playCursorRef = useRef({ seqIdx: 0, stepInChord: 0 });
+
+    const resolvedSongIndex = useMemo(() => {
+        if (currentIndex >= 0 && currentIndex < siblingSongs.length) {
+            return currentIndex;
+        }
+        return siblingSongs.findIndex((s) => s.id === selectedSongId);
+    }, [currentIndex, siblingSongs, selectedSongId]);
+
+    const goToSiblingSong = (nextIdx) => {
+        if (!onReplace || nextIdx < 0 || nextIdx >= siblingSongs.length) return;
+        const target = siblingSongs[nextIdx];
+        setChordPlayActive(false);
+        setSelectedDiagramChord(null);
+        setSpeedMenuOpen(false);
+        onReplace({
+            screen: 'Song',
+            params: {
+                selectedSongId: target.id,
+                originStr: target.originStr ?? originStr,
+                siblingSongs,
+                currentIndex: nextIdx,
+            },
+        });
+    };
+
+    const swipeHandlers = useHorizontalSwipe({
+        enabled:
+            !songModalVisible &&
+            !strumModalVisible &&
+            !selectedDiagramChord &&
+            siblingSongs.length > 1 &&
+            resolvedSongIndex >= 0,
+        onSwipeLeft: () => goToSiblingSong(resolvedSongIndex + 1),
+        onSwipeRight: () => goToSiblingSong(resolvedSongIndex - 1),
+    });
 
     useEffect(() => {
         const expectedLen = effectiveInstrument === 'ukulele' ? 4 : 6;
@@ -576,6 +618,7 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
             pinchStartDistRef.current = Math.hypot(dx, dy);
             pinchStartSizeRef.current = fontSize;
         }
+        swipeHandlers.onTouchStart?.(e);
     };
 
     const handleTouchMove = (e) => {
@@ -590,8 +633,14 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
         }
     };
 
-    const handleTouchEnd = () => {
+    const handleTouchEnd = (e) => {
         pinchStartDistRef.current = null;
+        swipeHandlers.onTouchEnd?.(e);
+    };
+
+    const handleTouchCancel = (e) => {
+        pinchStartDistRef.current = null;
+        swipeHandlers.onTouchCancel?.(e);
     };
 
     const songName = songData ? songData.name : '';
@@ -754,6 +803,7 @@ export default function SongScreen({ routeParams, onNavigate, onBack }) {
                 onTouchStart={handleTouchStart}
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
+                onTouchCancel={handleTouchCancel}
                 onDoubleClick={() => setFontSize(defaultFontSize)}>
                 <div
                     className={`song-lyrics-monospace ${topSpaceEnabled ? 'song-lyrics-portrait-pad' : ''}`}

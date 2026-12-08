@@ -1,8 +1,8 @@
 /**
  * @file src/screens/BandScreen.jsx
- * @version 2.10.1
+ * @version 2.11.0
  */
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ArrowLeft,
     ArrowRight,
@@ -23,13 +23,18 @@ import {
     LIST_SCALE_MIN,
 } from '../shared/AppContext';
 import usePinchZoom from '../shared/usePinchZoom';
+import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 
-export const __version__ = '2.10.1';
+export const __version__ = '2.11.0';
 
 const bandScrollCache = new Map();
 
-export default function BandScreen({ routeParams, onNavigate, onBack }) {
-    const { selectedBandId } = routeParams;
+export default function BandScreen({ routeParams, onNavigate, onReplace, onBack }) {
+    const {
+        selectedBandId,
+        siblingBands = [],
+        currentIndex = -1,
+    } = routeParams;
     const {
         hideCrawlerTabsEnabled,
         listViewMode = 'list',
@@ -53,6 +58,27 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
     const scrollRef = useRef(null);
     const scrollKey = `band|${selectedBandId}|${listViewMode}|${bandOrderStr}|${bandSearchStr}|${hideCrawlerTabsEnabled}`;
 
+    const resolvedIndex = useMemo(() => {
+        if (currentIndex >= 0 && currentIndex < siblingBands.length) {
+            return currentIndex;
+        }
+        return siblingBands.findIndex((b) => b.id === selectedBandId);
+    }, [currentIndex, siblingBands, selectedBandId]);
+
+    const goToSiblingBand = (nextIdx) => {
+        if (!onReplace || nextIdx < 0 || nextIdx >= siblingBands.length) return;
+        const target = siblingBands[nextIdx];
+        onReplace({
+            screen: 'Band',
+            params: {
+                selectedBandId: target.id,
+                selectedBandName: target.name,
+                siblingBands,
+                currentIndex: nextIdx,
+            },
+        });
+    };
+
     const pinchHandlers = usePinchZoom(
         isGridView ? gridScale : listScale,
         isGridView ? setGridScale : setListScale,
@@ -61,6 +87,30 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
             max: isGridView ? GRID_SCALE_MAX : LIST_SCALE_MAX,
         }
     );
+
+    const swipeHandlers = useHorizontalSwipe({
+        enabled: !bandModalVisible && siblingBands.length > 1 && resolvedIndex >= 0,
+        onSwipeLeft: () => goToSiblingBand(resolvedIndex + 1),
+        onSwipeRight: () => goToSiblingBand(resolvedIndex - 1),
+    });
+
+    const combinedTouchHandlers = {
+        onTouchStart: (e) => {
+            pinchHandlers.onTouchStart?.(e);
+            swipeHandlers.onTouchStart?.(e);
+        },
+        onTouchMove: (e) => {
+            pinchHandlers.onTouchMove?.(e);
+        },
+        onTouchEnd: (e) => {
+            pinchHandlers.onTouchEnd?.(e);
+            swipeHandlers.onTouchEnd?.(e);
+        },
+        onTouchCancel: (e) => {
+            pinchHandlers.onTouchCancel?.(e);
+            swipeHandlers.onTouchCancel?.(e);
+        },
+    };
 
     useEffect(() => {
         executeQuery('SELECT name FROM bands WHERE id = ?;', [selectedBandId])
@@ -115,6 +165,31 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
         }
     };
 
+    const siblingSongs = useMemo(
+        () => [
+            ...bandSongs.map((s) => ({ id: s.id, originStr: bandName })),
+            ...bandFeaturing.map((s) => ({ id: s.id, originStr: bandName })),
+        ],
+        [bandSongs, bandFeaturing, bandName]
+    );
+
+    const navigateWithSongSiblings = (navTarget) => {
+        if (navTarget?.screen === 'Song') {
+            const targetId = navTarget.params?.selectedSongId;
+            const idx = siblingSongs.findIndex((s) => s.id === targetId);
+            onNavigate({
+                ...navTarget,
+                params: {
+                    ...navTarget.params,
+                    siblingSongs,
+                    currentIndex: idx,
+                },
+            });
+            return;
+        }
+        onNavigate(navTarget);
+    };
+
     const gridMinColPx = Math.round(148 * gridScale);
     const gridGapPx = Math.max(8, Math.round(10 * gridScale));
     const gridContainerStyle = {
@@ -143,11 +218,14 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
     };
 
     const openSong = (songId) => {
+        const idx = siblingSongs.findIndex((s) => s.id === songId);
         onNavigate({
             screen: 'Song',
             params: {
                 selectedSongId: songId,
                 originStr: bandName,
+                siblingSongs,
+                currentIndex: idx,
             },
         });
     };
@@ -200,7 +278,7 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
                 className="content-scroll"
                 style={{ touchAction: 'pan-y' }}
                 onScroll={handleScroll}
-                {...pinchHandlers}>
+                {...combinedTouchHandlers}>
                 {isGridView ? (
                     <>
                         <div style={gridContainerStyle}>
@@ -265,7 +343,7 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
                                 name={item.name}
                                 band_name=""
                                 ft_band_name=""
-                                onNavigate={onNavigate}
+                                onNavigate={navigateWithSongSiblings}
                                 originStr={bandName}
                                 scale={listScale}
                             />
@@ -281,7 +359,7 @@ export default function BandScreen({ routeParams, onNavigate, onBack }) {
                                         name={item.name}
                                         band_name={bandName}
                                         ft_band_name={item.ft_band_name}
-                                        onNavigate={onNavigate}
+                                        onNavigate={navigateWithSongSiblings}
                                         originStr={bandName}
                                         scale={listScale}
                                     />
