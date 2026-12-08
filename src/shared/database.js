@@ -1,12 +1,13 @@
 /**
  * @file src/shared/database.js
- * @version 3.11.0
+ * @version 3.12.0
  */
 import * as sqlJsModule from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import {
     DB_SCHEMA_VERSION,
     INDEX_SQL,
+    SCHEMA_SQL,
     UPDATE_BANDS_HAS_CHORDS_SQL,
     inspectDatabase,
     mergeDatabasesInPriorityOrder,
@@ -14,7 +15,7 @@ import {
     populateDatabaseMeta,
 } from './dbMerger';
 
-export const __version__ = '3.11.0';
+export const __version__ = '3.12.0';
 
 const initSqlJs = sqlJsModule.default || sqlJsModule;
 
@@ -471,6 +472,149 @@ export async function reorderUserPlaylistSongs(rawPlaylistName, orderedSongIds =
     saveUserPlaylists(list);
 
     return true;
+}
+
+/**
+ * Exports a single playlist (and all songs/bands it references, in exact order)
+ * into a self-contained standard `.db` Uint8Array that can be re-imported directly
+ * via the app's standard `.db` pack loader.
+ */
+export async function exportPlaylistToDb(playlistId) {
+    const SQL = await getSqlEngine();
+    const srcDb = await initDatabase();
+
+    const plRow = queryOneRow(
+        srcDb,
+        'SELECT id, name, search_norm FROM playlists WHERE id = ? LIMIT 1;',
+        [playlistId]
+    );
+    if (!plRow) {
+        throw new Error('Playlist not found.');
+    }
+
+    const songs = queryAllRows(
+        srcDb,
+        `SELECT songs.*, bands.name AS primary_band_name
+         FROM playlists_songs
+         INNER JOIN songs ON playlists_songs.song_id = songs.id
+         INNER JOIN bands ON songs.band_id = bands.id
+         WHERE playlists_songs.playlist_id = ?
+         ORDER BY playlists_songs.id ASC;`,
+        [plRow.id]
+    );
+
+    const outDb = new SQL.Database();
+    try {
+        outDb.run(SCHEMA_SQL);
+        outDb.run('BEGIN TRANSACTION;');
+
+        outDb.run('INSERT INTO playlists (name, search_norm) VALUES (?, ?);', [
+            plRow.name,
+            plRow.search_norm || normalizeSearchText(plRow.name),
+        ]);
+        const newPlId = queryOneRow(outDb, 'SELECT last_insert_rowid() AS id;')?.id;
+
+        const bandNameToNewId = new Map();
+        const getOrCreateBand = (bandName) => {
+            const clean = String(bandName || 'Unknown').trim();
+            const key = clean.toLowerCase();
+            if (bandNameToNewId.has(key)) {
+                return bandNameToNewId.get(key);
+            }
+            outDb.run('INSERT INTO bands (name, has_chords, search_norm) VALUES (?, 1, ?);', [
+                clean,
+                normalizeSearchText(clean),
+            ]);
+            const id = queryOneRow(outDb, 'SELECT last_insert_rowid() AS id;')?.id;
+            bandNameToNewId.set(key, id);
+            return id;
+        };
+
+        const srcSongIdToNewId = new Map();
+        for (const s of songs) {
+            let newSongId = srcSongIdToNewId.get(s.id);
+            if (!newSongId) {
+                const newBandId = getOrCreateBand(s.primary_band_name);
+                const ftRows = queryAllRows(
+                    srcDb,
+                    `SELECT bands.name
+                     FROM songs_ft_bands
+                     INNER JOIN bands ON songs_ft_bands.ft_band_id = bands.id
+                     WHERE songs_ft_bands.song_id = ?;`,
+                    [s.id]
+                );
+
+                outDb.run(
+                    `INSERT INTO songs (
+                        content_hash, name, band_id, origin_id, has_chords, search_norm, album, author, bpm, capo,
+                        duration, falsetto, highest, init_note, isrc, key, lang, license, musicians,
+                        spotify, time_signature, track, tuning, url, writer, youtube, contents
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+                    [
+                        s.content_hash ?? null,
+                        s.name,
+                        newBandId,
+                        s.origin_id ?? 0,
+                        s.has_chords ?? 1,
+                        s.search_norm ?? normalizeSearchText(`${s.primary_band_name} ${s.name}`),
+                        s.album ?? null,
+                        s.author ?? null,
+                        s.bpm ?? null,
+                        s.capo ?? null,
+                        s.duration ?? null,
+                        s.falsetto ?? null,
+                        s.highest ?? null,
+                        s.init_note ?? null,
+                        s.isrc ?? null,
+                        s.key ?? null,
+                        s.lang ?? null,
+                        s.license ?? null,
+                        s.musicians ?? null,
+                        s.spotify ?? null,
+                        s.time_signature ?? null,
+                        s.track ?? null,
+                        s.tuning ?? null,
+                        s.url ?? null,
+                        s.writer ?? null,
+                        s.youtube ?? null,
+                        s.contents ?? '',
+                    ]
+                );
+                newSongId = queryOneRow(outDb, 'SELECT last_insert_rowid() AS id;')?.id;
+                srcSongIdToNewId.set(s.id, newSongId);
+
+                for (const ft of ftRows) {
+                    const ftBandId = getOrCreateBand(ft.name);
+                    outDb.run(
+                        'INSERT INTO songs_ft_bands (song_id, ft_band_id) VALUES (?, ?);',
+                        [newSongId, ftBandId]
+                    );
+                }
+            }
+
+            outDb.run('INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);', [
+                newPlId,
+                newSongId,
+            ]);
+        }
+
+        outDb.run(INDEX_SQL);
+        outDb.run(UPDATE_BANDS_HAS_CHORDS_SQL);
+        populateDatabaseMeta(outDb, {
+            layerId: `playlist-${normalizeSearchText(plRow.name).replace(/\s+/g, '-') || 'export'}`,
+            packName: plRow.name,
+            packType: isUserPlaylistName(plRow.name) ? 'user_custom' : 'playlist_export',
+        });
+        outDb.run('COMMIT;');
+
+        return {
+            bytes: outDb.export(),
+            playlistName: plRow.name,
+            songCount: songs.length,
+        };
+    } finally {
+        outDb.close();
+    }
 }
 
 async function getSqlEngine() {

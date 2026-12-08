@@ -1,6 +1,6 @@
 /**
  * @file src/screens/PlaylistScreen.jsx
- * @version 2.13.0
+ * @version 2.14.0
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -9,6 +9,7 @@ import {
     ArrowRight,
     ArrowUp,
     Check,
+    Download,
     LayoutGrid,
     List,
     MoreVertical,
@@ -22,10 +23,16 @@ import SongItem, { getScaledSongRowHeight } from '../components/SongItem';
 import SearchBar from '../components/SearchBar';
 import executeQuery, {
     addSongToUserPlaylist,
+    deleteUserPlaylist,
+    exportPlaylistToDb,
     isUserPlaylistName,
     removeSongFromUserPlaylist,
     reorderUserPlaylistSongs,
 } from '../shared/database';
+import {
+    sanitizeExportFileName,
+    saveOrShareBinaryFile,
+} from '../shared/fileExport';
 import { buildMultiTokenSearchClause } from '../shared/dbMerger';
 import {
     AppContext,
@@ -37,7 +44,7 @@ import {
 import usePinchZoom from '../shared/usePinchZoom';
 import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 
-export const __version__ = '2.13.0';
+export const __version__ = '2.14.0';
 
 const GRID_PAGE_SIZE = 80;
 const ADD_SONGS_LIMIT = 100;
@@ -65,6 +72,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
     } = useContext(AppContext);
 
     const [playlistModalVisible, setPlaylistModalVisible] = useState(false);
+    const [exportingDb, setExportingDb] = useState(false);
     const [addSongsModalVisible, setAddSongsModalVisible] = useState(false);
     const [addSongsQuery, setAddSongsQuery] = useState('');
     const [addSongsCandidates, setAddSongsCandidates] = useState([]);
@@ -272,6 +280,40 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
         setPlaylistModalVisible(false);
         setAddSongsQuery('');
         setAddSongsModalVisible(true);
+    };
+
+    const handleExportPlaylist = async () => {
+        if (exportingDb) return;
+        setExportingDb(true);
+        try {
+            const { bytes, playlistName: exportedName } =
+                await exportPlaylistToDb(selectedPlaylistId);
+            const fileName = sanitizeExportFileName(exportedName || playlistName, '.db');
+            await saveOrShareBinaryFile(bytes, fileName, {
+                title: `${exportedName || playlistName} (.db)`,
+                dialogTitle: `Export ${exportedName || playlistName}`,
+            });
+            setPlaylistModalVisible(false);
+        } catch (err) {
+            console.error('Failed to export playlist:', err);
+        } finally {
+            setExportingDb(false);
+        }
+    };
+
+    const handleDeleteCurrentPlaylist = async () => {
+        if (!isEditablePlaylist) return;
+        if (!window.confirm(`Delete playlist "${playlistName}"?`)) {
+            return;
+        }
+        try {
+            await deleteUserPlaylist(playlistName);
+            setPlaylistModalVisible(false);
+            bumpDbRevision();
+            onBack();
+        } catch (err) {
+            console.error(err);
+        }
     };
 
     const handleRemoveSong = async (e, songId) => {
@@ -702,8 +744,14 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                             </button>
                         </div>
 
-                        {isEditablePlaylist && (
-                            <div style={{ marginBottom: 14 }}>
+                        <div
+                            style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 8,
+                                marginBottom: 14,
+                            }}>
+                            {isEditablePlaylist && (
                                 <button
                                     type="button"
                                     className="btn-primary"
@@ -718,8 +766,48 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                                     onClick={openAddSongsModal}>
                                     <Plus size={16} /> Add Songs...
                                 </button>
-                            </div>
-                        )}
+                            )}
+
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={exportingDb}
+                                style={{
+                                    width: '100%',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: 6,
+                                    padding: '10px 14px',
+                                    background: 'var(--bg-primary)',
+                                    color: 'var(--text-primary)',
+                                    border: '1px solid var(--border-color)',
+                                    opacity: exportingDb ? 0.6 : 1,
+                                }}
+                                onClick={handleExportPlaylist}>
+                                <Download size={16} />
+                                {exportingDb ? 'Exporting...' : 'Export Playlist (.db)'}
+                            </button>
+
+                            {isEditablePlaylist && (
+                                <button
+                                    type="button"
+                                    className="btn-primary"
+                                    style={{
+                                        width: '100%',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 6,
+                                        padding: '10px 14px',
+                                        background: '#dc2626',
+                                        color: '#ffffff',
+                                    }}
+                                    onClick={handleDeleteCurrentPlaylist}>
+                                    <Trash2 size={16} /> Delete Playlist
+                                </button>
+                            )}
+                        </div>
 
                         <p style={{ marginTop: 0 }}>Order:</p>
                         <button
