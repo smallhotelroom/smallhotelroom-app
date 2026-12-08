@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file scripts/build-db.mjs
- * @version 5.6.0
+ * @version 5.7.0
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +24,7 @@ import {
 import { parseShrConfigYaml } from '../src/shared/shrConfig.js';
 import { hasCrawlerSongAndChords } from '../src/shared/crawlerTransposer.js';
 
-export const __version__ = '5.6.0';
+export const __version__ = '5.7.0';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -824,10 +824,6 @@ function buildLayerDatabase(
         }
 
         if (plRule.match) {
-            db.run(
-                'INSERT INTO playlist_rules (playlist_name, match_pattern) VALUES (?, ?);',
-                [plRule.name, plRule.match]
-            );
             const regex = wildcardToRegExp(plRule.match);
             const allSongs = queryAll(
                 db,
@@ -984,13 +980,66 @@ async function main() {
         console.log(`\n========================================`);
         console.log(`Merging ${builtDbs.length} active layers in priority order...`);
         console.log(`========================================`);
-        const mergedDb = mergeDatabasesInPriorityOrder(SQL, builtDbs, 'merged-all');
-        if (gitCommit) {
-            mergedDb.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?);', [
-                'git_commit',
-                gitCommit,
-            ]);
+        const mergedDb = mergeDatabasesInPriorityOrder(SQL, builtDbs, 'merged-all', {
+            applyRules: false,
+            sortAlphabetically: false,
+        });
+
+        // Evaluate config wildcard playlist rules at build time only (never persisted to DB)
+        const matchRules = (config.layers || []).flatMap((l) =>
+            (l.playlists || []).filter((p) => p.name && p.match)
+        );
+        if (matchRules.length > 0) {
+            const allMergedSongs = queryAll(
+                mergedDb,
+                'SELECT songs.id AS id, songs.name AS sname, bands.name AS bname FROM songs JOIN bands ON songs.band_id = bands.id;'
+            );
+            mergedDb.run('BEGIN TRANSACTION;');
+            for (const rule of matchRules) {
+                const regex = wildcardToRegExp(rule.match);
+                const matchedSongs = allMergedSongs.filter((row) =>
+                    regex.test(`${row.bname} - ${row.sname}`)
+                );
+                if (matchedSongs.length === 0) continue;
+
+                let plRow = queryAll(
+                    mergedDb,
+                    'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
+                    [rule.name]
+                )[0];
+                if (!plRow) {
+                    mergedDb.run('INSERT INTO playlists (name, search_norm) VALUES (?, ?);', [
+                        rule.name.trim(),
+                        normalizeSearchText(rule.name),
+                    ]);
+                    plRow = queryAll(mergedDb, 'SELECT last_insert_rowid() AS id;')[0];
+                }
+                for (const m of matchedSongs) {
+                    const exists = queryAll(
+                        mergedDb,
+                        'SELECT 1 AS ok FROM playlists_songs WHERE playlist_id = ? AND song_id = ? LIMIT 1;',
+                        [plRow.id, m.id]
+                    )[0];
+                    if (!exists) {
+                        mergedDb.run(
+                            'INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);',
+                            [plRow.id, m.id]
+                        );
+                    }
+                }
+            }
+            mergedDb.run('COMMIT;');
         }
+
+        mergedDb.run('BEGIN TRANSACTION;');
+        sortPlaylistsAndSongsAlphabetically(mergedDb);
+        populateDatabaseMeta(mergedDb, {
+            layerId: 'merged-all',
+            packName: 'merged-all',
+            gitCommit,
+        });
+        mergedDb.run('COMMIT;');
+
         const totalSongs = queryAll(mergedDb, 'SELECT COUNT(*) AS c FROM songs;')[0].c;
         const totalBands = queryAll(mergedDb, 'SELECT COUNT(*) AS c FROM bands;')[0].c;
         const fullMergedPath = path.resolve(ROOT_DIR, config.merged_output);

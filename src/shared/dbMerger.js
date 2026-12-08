@@ -1,10 +1,10 @@
 /**
  * @file src/shared/dbMerger.js
- * @version 1.14.0
+ * @version 1.15.0
  */
 import { hasCrawlerSongAndChords } from './crawlerTransposer.js';
 
-export const __version__ = '1.14.0';
+export const __version__ = '1.15.0';
 
 export const DB_SCHEMA_VERSION = '5';
 
@@ -528,10 +528,10 @@ export function wildcardToRegExp(pattern) {
 }
 
 /**
- * Re-indexes `playlists` and `playlists_songs` so that their default "Original"
- * (autoincrement ID) order puts priority official playlists first ("Small Hotel Room",
- * then "cancionesdejuan") followed by all remaining playlists alphabetically, and
- * sorts songs within each playlist alphabetically by band name then song name.
+ * Build-time helper (`npm run db:build`): re-indexes `playlists` and `playlists_songs`
+ * so default "Original" order puts priority official playlists first ("Small Hotel Room",
+ * then "cancionesdejuan") followed by remaining playlists alphabetically, and sorts songs
+ * within each playlist alphabetically by band name then song name.
  */
 export function sortPlaylistsAndSongsAlphabetically(db) {
     const playlists = queryObjects(db, 'SELECT id, name, search_norm FROM playlists;');
@@ -619,6 +619,7 @@ export function populateDatabaseMeta(
         packName = null,
         gitCommit = null,
         generatedAt = new Date().toISOString(),
+        packType = null,
     } = {}
 ) {
     const songCount = queryObjects(db, 'SELECT COUNT(*) AS c FROM songs;')[0]?.c || 0;
@@ -640,6 +641,9 @@ export function populateDatabaseMeta(
     ];
     if (gitCommit) {
         entries.push(['git_commit', gitCommit]);
+    }
+    if (packType) {
+        entries.push(['pack_type', packType]);
     }
 
     for (const [k, v] of entries) {
@@ -663,6 +667,7 @@ export function inspectDatabase(db, fallbackName = 'custom') {
     const schemaVersion = metaMap.schema_version || '1';
     const generatedAt = metaMap.generated_at || null;
     const gitCommit = metaMap.git_commit || null;
+    const packType = metaMap.pack_type || null;
 
     let songCount = metaMap.song_count !== undefined ? Number(metaMap.song_count) : null;
     let chordSongCount =
@@ -693,6 +698,7 @@ export function inspectDatabase(db, fallbackName = 'custom') {
         schemaVersion,
         generatedAt,
         gitCommit,
+        packType,
         songCount,
         chordSongCount,
         bandCount,
@@ -700,13 +706,19 @@ export function inspectDatabase(db, fallbackName = 'custom') {
     };
 }
 
-export function mergeDatabasesInPriorityOrder(SQL, sourceDbs, mergedId = 'merged') {
+export function mergeDatabasesInPriorityOrder(
+    SQL,
+    sourceDbs,
+    mergedId = 'merged',
+    { applyRules = false, sortAlphabetically = false } = {}
+) {
     const outDb = new SQL.Database();
     outDb.run(SCHEMA_SQL);
 
     const bandNameToId = new Map();
     const playlistNameToId = new Map();
-    const seenSongKeys = new Set();
+    const songKeyToNewSongId = new Map();
+    const contentHashToNewSongId = new Map();
     const seenPlaylistSongs = new Set();
     const collectedRules = [];
     const seenRules = new Set();
@@ -756,25 +768,30 @@ export function mergeDatabasesInPriorityOrder(SQL, sourceDbs, mergedId = 'merged
     outDb.run('BEGIN TRANSACTION;');
 
     for (const srcDb of sourceDbs) {
-        try {
-            const rules = queryObjects(
-                srcDb,
-                'SELECT playlist_name, match_pattern FROM playlist_rules;'
-            );
-            for (const r of rules) {
-                const rk = `${normalizeTextKey(r.playlist_name)}|${r.match_pattern}`;
-                if (!seenRules.has(rk)) {
-                    seenRules.add(rk);
-                    collectedRules.push(r);
-                    outDb.run(
-                        'INSERT INTO playlist_rules (playlist_name, match_pattern) VALUES (?, ?);',
-                        [r.playlist_name, r.match_pattern]
-                    );
+        if (applyRules) {
+            try {
+                const rules = queryObjects(
+                    srcDb,
+                    'SELECT playlist_name, match_pattern FROM playlist_rules;'
+                );
+                for (const r of rules) {
+                    const rk = `${normalizeTextKey(r.playlist_name)}|${r.match_pattern}`;
+                    if (!seenRules.has(rk)) {
+                        seenRules.add(rk);
+                        collectedRules.push(r);
+                        outDb.run(
+                            'INSERT INTO playlist_rules (playlist_name, match_pattern) VALUES (?, ?);',
+                            [r.playlist_name, r.match_pattern]
+                        );
+                    }
                 }
-            }
-        } catch {}
+            } catch {}
+        }
 
-        const srcPlaylists = queryObjects(srcDb, 'SELECT id, name FROM playlists;');
+        const srcPlaylists = queryObjects(
+            srcDb,
+            'SELECT id, name FROM playlists ORDER BY id ASC;'
+        );
         const srcPlaylistIdToName = new Map();
         for (const pl of srcPlaylists) {
             srcPlaylistIdToName.set(pl.id, pl.name);
@@ -801,36 +818,18 @@ export function mergeDatabasesInPriorityOrder(SQL, sourceDbs, mergedId = 'merged
             songIdToFtBandNames.get(rel.song_id).push(ftName);
         }
 
-        const srcPlRels = queryObjects(
-            srcDb,
-            'SELECT playlist_id, song_id FROM playlists_songs;'
-        );
-        const songIdToPlaylistNames = new Map();
-        for (const rel of srcPlRels) {
-            const plName = srcPlaylistIdToName.get(rel.playlist_id);
-            if (!plName) continue;
-            if (!songIdToPlaylistNames.has(rel.song_id)) {
-                songIdToPlaylistNames.set(rel.song_id, []);
-            }
-            songIdToPlaylistNames.get(rel.song_id).push(plName);
-        }
-
         const srcSongs = queryObjects(srcDb, 'SELECT * FROM songs;');
-        const srcSongKeyToNewSongId = new Map();
+        const srcSongIdToNewSongId = new Map();
 
         for (const s of srcSongs) {
             const bandName = srcBandIdToName.get(s.band_id) || 'Unknown';
             const dedupeKey = `${normalizeTextKey(bandName)}::${normalizeTextKey(s.name)}`;
+            const existingSongId =
+                (s.content_hash && contentHashToNewSongId.get(s.content_hash)) ||
+                songKeyToNewSongId.get(dedupeKey);
 
-            if (seenSongKeys.has(dedupeKey)) {
-                const existingSongId = srcSongKeyToNewSongId.get(dedupeKey);
-                if (existingSongId) {
-                    const pls = songIdToPlaylistNames.get(s.id) || [];
-                    for (const plName of pls) {
-                        const targetPlId = getOrCreatePlaylistId(plName);
-                        addSongToPlaylist(targetPlId, existingSongId);
-                    }
-                }
+            if (existingSongId) {
+                srcSongIdToNewSongId.set(s.id, existingSongId);
                 continue;
             }
 
@@ -887,8 +886,11 @@ export function mergeDatabasesInPriorityOrder(SQL, sourceDbs, mergedId = 'merged
                 ]
             );
             const newSongId = queryObjects(outDb, 'SELECT last_insert_rowid() AS id;')[0].id;
-            seenSongKeys.add(dedupeKey);
-            srcSongKeyToNewSongId.set(dedupeKey, newSongId);
+            songKeyToNewSongId.set(dedupeKey, newSongId);
+            if (s.content_hash) {
+                contentHashToNewSongId.set(s.content_hash, newSongId);
+            }
+            srcSongIdToNewSongId.set(s.id, newSongId);
 
             for (const ftName of ftNames) {
                 const newFtBandId = getOrCreateBandId(ftName);
@@ -897,16 +899,23 @@ export function mergeDatabasesInPriorityOrder(SQL, sourceDbs, mergedId = 'merged
                     newFtBandId,
                 ]);
             }
+        }
 
-            const pls = songIdToPlaylistNames.get(s.id) || [];
-            for (const plName of pls) {
-                const targetPlId = getOrCreatePlaylistId(plName);
-                addSongToPlaylist(targetPlId, newSongId);
-            }
+        // Preserve exact playlist song ordering from each source DB
+        const srcPlRels = queryObjects(
+            srcDb,
+            'SELECT playlist_id, song_id FROM playlists_songs ORDER BY id ASC;'
+        );
+        for (const rel of srcPlRels) {
+            const plName = srcPlaylistIdToName.get(rel.playlist_id);
+            const newSongId = srcSongIdToNewSongId.get(rel.song_id);
+            if (!plName || !newSongId) continue;
+            const targetPlId = getOrCreatePlaylistId(plName);
+            addSongToPlaylist(targetPlId, newSongId);
         }
     }
 
-    if (collectedRules.length > 0) {
+    if (applyRules && collectedRules.length > 0) {
         const allMergedSongs = queryObjects(
             outDb,
             'SELECT songs.id AS id, songs.name AS sname, bands.name AS bname FROM songs JOIN bands ON songs.band_id = bands.id;'
@@ -925,7 +934,10 @@ export function mergeDatabasesInPriorityOrder(SQL, sourceDbs, mergedId = 'merged
         }
     }
 
-    sortPlaylistsAndSongsAlphabetically(outDb);
+    if (sortAlphabetically) {
+        sortPlaylistsAndSongsAlphabetically(outDb);
+    }
+
     outDb.run(INDEX_SQL);
     outDb.run(UPDATE_BANDS_HAS_CHORDS_SQL);
     populateDatabaseMeta(outDb, { layerId: mergedId, packName: mergedId });

@@ -1,24 +1,32 @@
 /**
  * @file src/components/SongInfoModal.jsx
- * @version 1.5.1
- * Modal displaying song metadata, minimalist header with theme-aware Share button
+ * @version 1.6.0
+ * Modal displaying song metadata, minimalist header with theme-aware Add-to-Playlist & Share buttons
  * (sharing canonical app deep links with `/song/<hash>` and optional `?lang=...`
  * via native Android Share Sheet on Capacitor or Web Share / clipboard on web),
- * Spotify / YouTube streaming links (via react-icons/fa), BPM metronome trigger,
- * song duration, clickable band & featuring band links, deduced key with concert-pitch hint
- * when capo/drop is set, custom tuning, and interactive language translation switcher.
+ * inline user-playlist picker & quick-create, Spotify / YouTube streaming links (via react-icons/fa),
+ * BPM metronome trigger, song duration, clickable band & featuring band links, deduced key with
+ * concert-pitch hint when capo/drop is set, custom tuning, and interactive language translation switcher.
  */
-import React, { useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
-import { Check, Share2, X } from 'lucide-react';
+import { Check, ListPlus, Plus, Share2, X } from 'lucide-react';
 import { FaSpotify, FaYoutube } from 'react-icons/fa';
+import { AppContext } from '../shared/AppContext';
+import executeQuery, {
+    addSongToUserPlaylist,
+    createUserPlaylist,
+    getUserPlaylists,
+    removeSongFromUserPlaylist,
+} from '../shared/database';
+import { normalizeSearchText } from '../shared/dbMerger';
 import { transposeChordToken } from '../shared/chordTransposer.js';
 import { formatDurationSeconds } from '../shared/songSchema.js';
 import { MetronomeIcon } from '../screens/HomeScreen';
 import { setMetronomeBpm, setMetronomePlaying } from '../shared/audioEngine';
 
-export const __version__ = '1.5.1';
+export const __version__ = '1.6.0';
 
 const DEFAULT_APP_SHARE_ORIGIN = 'https://app.smallhotelroom.com';
 
@@ -112,7 +120,49 @@ export default function SongInfoModal({
     onNavigate,
     onClose,
 }) {
+    const appCtx = useContext(AppContext);
+    const bumpDbRevision = appCtx?.bumpDbRevision;
+    const dbRevision = appCtx?.dbRevision ?? 0;
+
     const [copied, setCopied] = useState(false);
+    const [playlistPickerOpen, setPlaylistPickerOpen] = useState(false);
+    const [userPlaylists, setUserPlaylists] = useState([]);
+    const [memberPlaylistNorms, setMemberPlaylistNorms] = useState(() => new Set());
+    const [newPlaylistName, setNewPlaylistName] = useState('');
+    const [newPlaylistError, setNewPlaylistError] = useState('');
+
+    useEffect(() => {
+        if (!visible) {
+            setPlaylistPickerOpen(false);
+            setNewPlaylistName('');
+            setNewPlaylistError('');
+            return;
+        }
+        if (!songData?.id) return;
+
+        let isMounted = true;
+        setUserPlaylists(getUserPlaylists());
+
+        executeQuery(
+            `SELECT playlists.name
+             FROM playlists_songs
+             INNER JOIN playlists ON playlists_songs.playlist_id = playlists.id
+             WHERE playlists_songs.song_id = ?;`,
+            [songData.id]
+        )
+            .then((res) => {
+                if (!isMounted) return;
+                const norms = new Set(
+                    res.rows._array.map((r) => normalizeSearchText(r.name))
+                );
+                setMemberPlaylistNorms(norms);
+            })
+            .catch((err) => console.error(err));
+
+        return () => {
+            isMounted = false;
+        };
+    }, [visible, songData?.id, dbRevision]);
 
     if (!visible || !songData) {
         return null;
@@ -128,6 +178,58 @@ export default function SongInfoModal({
         songData.capo,
         songUseFlats
     );
+
+    const handleTogglePlaylistMembership = async (playlistName) => {
+        const norm = normalizeSearchText(playlistName);
+        const alreadyIn = memberPlaylistNorms.has(norm);
+        try {
+            if (alreadyIn) {
+                const ok = await removeSongFromUserPlaylist(playlistName, songData.id);
+                if (ok) {
+                    setMemberPlaylistNorms((prev) => {
+                        const next = new Set(prev);
+                        next.delete(norm);
+                        return next;
+                    });
+                    bumpDbRevision?.();
+                }
+            } else {
+                const ok = await addSongToUserPlaylist(playlistName, songData.id);
+                if (ok) {
+                    setMemberPlaylistNorms((prev) => {
+                        const next = new Set(prev);
+                        next.add(norm);
+                        return next;
+                    });
+                    bumpDbRevision?.();
+                }
+            }
+        } catch (err) {
+            console.error(err);
+        }
+    };
+
+    const handleQuickCreatePlaylist = async (e) => {
+        e.preventDefault();
+        setNewPlaylistError('');
+        const trimmed = newPlaylistName.trim();
+        if (!trimmed) return;
+
+        try {
+            const created = await createUserPlaylist(trimmed);
+            await addSongToUserPlaylist(created.name, songData.id);
+            setUserPlaylists(getUserPlaylists());
+            setMemberPlaylistNorms((prev) => {
+                const next = new Set(prev);
+                next.add(normalizeSearchText(created.name));
+                return next;
+            });
+            setNewPlaylistName('');
+            bumpDbRevision?.();
+        } catch (err) {
+            setNewPlaylistError(err?.message || 'Could not create playlist.');
+        }
+    };
 
     const handleShare = async () => {
         const shareTitle = bandName ? `${songData.name} - ${bandName}` : songData.name;
@@ -177,7 +279,7 @@ export default function SongInfoModal({
             style={{ zIndex: 30000 }}
             onClick={onClose}>
             <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-                {/* Minimalist Header: Song Title + Theme-Aware Share & Close */}
+                {/* Minimalist Header: Song Title + Add to Playlist, Share & Close */}
                 <div
                     style={{
                         display: 'flex',
@@ -199,7 +301,23 @@ export default function SongInfoModal({
                         }}>
                         {songData.name}
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        <button
+                            type="button"
+                            className="icon-btn"
+                            title="Add to Playlist"
+                            aria-label="Add to Playlist"
+                            onClick={() => setPlaylistPickerOpen((prev) => !prev)}
+                            style={{
+                                padding: 4,
+                                color: 'var(--accent-color)',
+                                background: playlistPickerOpen
+                                    ? 'rgba(var(--accent-rgb, 37, 99, 235), 0.14)'
+                                    : 'transparent',
+                                borderRadius: 6,
+                            }}>
+                            <ListPlus size={19} />
+                        </button>
                         <button
                             type="button"
                             className="icon-btn"
@@ -223,6 +341,161 @@ export default function SongInfoModal({
                         </button>
                     </div>
                 </div>
+
+                {/* Inline Add-to-Playlist Picker */}
+                {playlistPickerOpen && (
+                    <div
+                        style={{
+                            padding: '10px 12px',
+                            marginBottom: 12,
+                            borderRadius: 8,
+                            border: '1px solid var(--border-color)',
+                            background: 'var(--bg-primary)',
+                        }}>
+                        <div
+                            style={{
+                                fontWeight: 700,
+                                fontSize: '0.84rem',
+                                color: 'var(--text-secondary)',
+                                marginBottom: 8,
+                            }}>
+                            Add to Playlist
+                        </div>
+
+                        {userPlaylists.length === 0 ? (
+                            <div
+                                style={{
+                                    fontSize: '0.82rem',
+                                    color: 'var(--text-secondary)',
+                                    marginBottom: 8,
+                                }}>
+                                No custom playlists yet. Create one below:
+                            </div>
+                        ) : (
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: 6,
+                                    maxHeight: 160,
+                                    overflowY: 'auto',
+                                    marginBottom: 10,
+                                }}>
+                                {userPlaylists.map((pl) => {
+                                    const inPl = memberPlaylistNorms.has(
+                                        normalizeSearchText(pl.name)
+                                    );
+                                    return (
+                                        <button
+                                            key={pl.id || pl.name}
+                                            type="button"
+                                            onClick={() =>
+                                                handleTogglePlaylistMembership(pl.name)
+                                            }
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                gap: 8,
+                                                padding: '7px 10px',
+                                                borderRadius: 7,
+                                                border: inPl
+                                                    ? '1px solid var(--accent-color)'
+                                                    : '1px solid var(--border-color)',
+                                                background: inPl
+                                                    ? 'rgba(var(--accent-rgb, 37, 99, 235), 0.12)'
+                                                    : 'var(--bg-surface)',
+                                                color: 'var(--text-primary)',
+                                                fontSize: '0.86rem',
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                textAlign: 'left',
+                                            }}>
+                                            <span
+                                                style={{
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis',
+                                                    whiteSpace: 'nowrap',
+                                                }}>
+                                                {pl.name}
+                                            </span>
+                                            <span
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: 3,
+                                                    fontSize: '0.76rem',
+                                                    fontWeight: 700,
+                                                    color: inPl
+                                                        ? 'var(--accent-color)'
+                                                        : 'var(--text-secondary)',
+                                                    flexShrink: 0,
+                                                }}>
+                                                {inPl ? (
+                                                    <>
+                                                        <Check size={13} /> Added
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Plus size={13} /> Add
+                                                    </>
+                                                )}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        <form
+                            onSubmit={handleQuickCreatePlaylist}
+                            style={{ display: 'flex', gap: 6 }}>
+                            <input
+                                type="text"
+                                placeholder="New playlist name..."
+                                value={newPlaylistName}
+                                onChange={(e) => {
+                                    setNewPlaylistName(e.target.value);
+                                    if (newPlaylistError) setNewPlaylistError('');
+                                }}
+                                style={{
+                                    flex: 1,
+                                    minWidth: 0,
+                                    padding: '6px 9px',
+                                    borderRadius: 6,
+                                    border: '1px solid var(--border-color)',
+                                    background: 'var(--bg-surface)',
+                                    color: 'var(--text-primary)',
+                                    fontSize: '0.84rem',
+                                }}
+                            />
+                            <button
+                                type="submit"
+                                className="btn-primary"
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    padding: '6px 10px',
+                                    fontSize: '0.8rem',
+                                    flexShrink: 0,
+                                }}>
+                                <Plus size={13} /> Create
+                            </button>
+                        </form>
+                        {newPlaylistError && (
+                            <div
+                                style={{
+                                    color: '#dc2626',
+                                    fontSize: '0.78rem',
+                                    fontWeight: 600,
+                                    marginTop: 6,
+                                }}>
+                                {newPlaylistError}
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 {/* Streaming Pill Row (Spotify / YouTube) */}
                 {(spotifyUrl || youtubeUrl) && (
