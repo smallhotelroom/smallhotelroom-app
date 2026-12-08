@@ -1,6 +1,6 @@
 /**
  * @file src/App.jsx
- * @version 2.8.0
+ * @version 2.8.1
  */
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
@@ -15,7 +15,7 @@ import SettingsScreen from './screens/SettingsScreen';
 import TunerScreen from './screens/TunerScreen';
 import MetronomeScreen from './screens/MetronomeScreen';
 
-export const __version__ = '2.8.0';
+export const __version__ = '2.8.1';
 
 const SCREEN_TO_PATH = {
     Home: '/',
@@ -267,8 +267,12 @@ function AppShell() {
                 />
             )}
             {currentRoute.screen === 'Settings' && <SettingsScreen onBack={goBack} />}
-            {currentRoute.screen === 'Tuner' && <TunerScreen onBack={goBack} />}
-            {currentRoute.screen === 'Metronome' && <MetronomeScreen onBack={goBack} />}
+            {currentRoute.screen === 'Tuner' && (
+                <TunerScreen onReplace={replaceRoute} onBack={goBack} />
+            )}
+            {currentRoute.screen === 'Metronome' && (
+                <MetronomeScreen onReplace={replaceRoute} onBack={goBack} />
+            )}
 
             {/* Opaque Bottom System Bar spacer for all screens except SongScreen (which uses its own bottom gradient) */}
             {topSpaceEnabled && !isSongScreen && (

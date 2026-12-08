@@ -1,6 +1,6 @@
 /**
  * @file src/screens/MetronomeScreen.jsx
- * @version 2.3.3
+ * @version 2.4.0
  * Full-screen Metronome with compact 5-row layout and interactive Polyrhythm Roll Editor:
  * 1) Click: Natural/Synth + Keep on exit
  * 2) Master BPMs (- / BPM / + and range slider; double-tap BPM to reset to 120)
@@ -11,6 +11,7 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Moon, Pause, Play, RotateCcw, Sun } from 'lucide-react';
 import { AppContext } from '../shared/AppContext';
+import { TuningForkIcon } from './HomeScreen';
 import MetronomeRollEditor from '../components/MetronomeRollEditor';
 import {
     addMetronomeTrack,
@@ -28,7 +29,7 @@ import {
     toggleMetronomeTrackStep,
 } from '../shared/audioEngine';
 
-export const __version__ = '2.3.3';
+export const __version__ = '2.4.0';
 
 function SubdivisionIcon({ type }) {
     const commonProps = {
@@ -153,7 +154,7 @@ function SubdivisionIcon({ type }) {
     );
 }
 
-export default function MetronomeScreen({ onBack }) {
+export default function MetronomeScreen({ onReplace, onBack }) {
     const { darkMode, setDarkMode } = useContext(AppContext);
     const [metroState, setMetroState] = useState(() => getMetronomeState());
     const lastBpmTapRef = useRef(0);
@@ -180,6 +181,14 @@ export default function MetronomeScreen({ onBack }) {
         onBack();
     };
 
+    const handleOpenTuner = () => {
+        const latest = getMetronomeState();
+        if (!latest.persistent && latest.isPlaying) {
+            setMetronomePlaying(false);
+        }
+        onReplace?.({ screen: 'Tuner' });
+    };
+
     return (
         <>
             <header className="app-header">
@@ -190,6 +199,12 @@ export default function MetronomeScreen({ onBack }) {
                     <h1 className="header-title">SHR Metronome</h1>
                 </div>
                 <div className="header-actions">
+                    <button
+                        className="icon-btn"
+                        title="SHR Tuner"
+                        onClick={handleOpenTuner}>
+                        <TuningForkIcon size={20} />
+                    </button>
                     <button
                         className="icon-btn"
                         title="Toggle Dark Mode"

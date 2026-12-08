@@ -1,6 +1,6 @@
 /**
  * @file src/screens/TunerScreen.jsx
- * @version 1.4.1
+ * @version 1.5.0
  * Single-instrument Reference Ear Tuner with horizontal instrument switcher
  * (Guitar 6/7/8, Ukulele, Bass 4/5/6, Violin/Mandolin, Sax/Winds, Chromatic with octave & span controls,
  * and custom Frequency generator), Drop/Capo semitone shifter for fretted instruments,
@@ -10,6 +10,7 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Moon, Play, Repeat, RotateCcw, Square, Sun, Volume2 } from 'lucide-react';
 import { AppContext } from '../shared/AppContext';
+import { MetronomeIcon } from './HomeScreen';
 import {
     SAX_WINDS_NOTES,
     UKULELE_STRINGS,
@@ -20,7 +21,7 @@ import {
     playNoteFrequency,
 } from '../shared/audioEngine';
 
-export const __version__ = '1.4.1';
+export const __version__ = '1.5.0';
 
 const TUNER_SOUND_MODE_KEY = 'shr_tuner_sound_mode';
 const TUNER_INSTRUMENT_KEY = 'shr_tuner_instrument';
@@ -174,7 +175,7 @@ const INSTRUMENT_TABS = [
     },
 ];
 
-export default function TunerScreen({ onBack }) {
+export default function TunerScreen({ onReplace, onBack }) {
     const { darkMode, setDarkMode } = useContext(AppContext);
 
     const [soundMode, setSoundMode] = useState(() => {
@@ -238,6 +239,11 @@ export default function TunerScreen({ onBack }) {
     useEffect(() => {
         return () => stopCurrentSound();
     }, []);
+
+    const handleOpenMetronome = () => {
+        stopCurrentSound();
+        onReplace?.({ screen: 'Metronome' });
+    };
 
     const handleModeSelect = (nextMode) => {
         setSoundMode(nextMode);
@@ -496,6 +502,12 @@ export default function TunerScreen({ onBack }) {
                             <Square size={18} />
                         </button>
                     )}
+                    <button
+                        className="icon-btn"
+                        title="SHR Metronome"
+                        onClick={handleOpenMetronome}>
+                        <MetronomeIcon size={20} />
+                    </button>
                     <button
                         className="icon-btn"
                         title="Toggle Dark Mode"
