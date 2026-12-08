@@ -122,7 +122,7 @@ docker compose run --rm android-builder bash
 
 ### 4.2. Android (via Docker): Release APK
 
-Or compile the release APK (`ls android/app/build/outputs/apk/release/app-release-*.apk`):
+Or compile the release APK (`ls android/app/build/outputs/apk/release/*.apk`):
 
 ```bash
 GRADLE_TASK=assembleRelease docker compose up
@@ -130,7 +130,7 @@ GRADLE_TASK=assembleRelease docker compose up
 
 ### 4.3. Android (via Docker): Play Store bundle
 
-Or compile the Play Store bundle (`ls android/app/build/outputs/bundle/release/app-release.aab`):
+Or compile the Play Store bundle (`ls android/app/build/outputs/bundle/release/*.aab`):
 
 ```bash
 GRADLE_TASK=bundleRelease docker compose up
