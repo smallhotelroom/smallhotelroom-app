@@ -1,20 +1,28 @@
 /**
  * @file src/screens/PlaylistScreen.jsx
- * @version 2.11.0
+ * @version 2.12.0
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ArrowLeft,
     ArrowRight,
+    Check,
     LayoutGrid,
     List,
     MoreVertical,
+    Pencil,
+    Plus,
     Search,
+    Trash2,
 } from 'lucide-react';
 import VirtualList from '../components/VirtualList';
 import SongItem, { getScaledSongRowHeight } from '../components/SongItem';
 import SearchBar from '../components/SearchBar';
-import executeQuery from '../shared/database';
+import executeQuery, {
+    addSongToUserPlaylist,
+    isUserPlaylistName,
+    removeSongFromUserPlaylist,
+} from '../shared/database';
 import { buildMultiTokenSearchClause } from '../shared/dbMerger';
 import {
     AppContext,
@@ -26,14 +34,16 @@ import {
 import usePinchZoom from '../shared/usePinchZoom';
 import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 
-export const __version__ = '2.11.0';
+export const __version__ = '2.12.0';
 
 const GRID_PAGE_SIZE = 80;
+const ADD_SONGS_LIMIT = 100;
 const playlistGridScrollCache = new Map();
 
 export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onBack }) {
     const {
         selectedPlaylistId,
+        selectedPlaylistName = '',
         siblingPlaylists = [],
         currentIndex = -1,
     } = routeParams;
@@ -45,10 +55,18 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
         setListScale,
         gridScale = 1,
         setGridScale,
+        editMode,
+        setEditMode,
+        dbRevision,
+        bumpDbRevision,
     } = useContext(AppContext);
 
     const [playlistModalVisible, setPlaylistModalVisible] = useState(false);
-    const [playlistName, setPlaylistName] = useState('');
+    const [addSongsModalVisible, setAddSongsModalVisible] = useState(false);
+    const [addSongsQuery, setAddSongsQuery] = useState('');
+    const [addSongsCandidates, setAddSongsCandidates] = useState([]);
+
+    const [playlistName, setPlaylistName] = useState(selectedPlaylistName);
     const [playlistSongs, setPlaylistSongs] = useState([]);
 
     const [playlistSearchVisible, setPlaylistSearchVisible] = useState(false);
@@ -56,7 +74,18 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
     const [playlistSearchStr, setPlaylistSearchStr] = useState('');
 
     const isGridView = listViewMode === 'grid';
-    const scrollKey = `playlist|${selectedPlaylistId}|${listViewMode}|${playlistOrderStr}|${playlistSearchStr}|${hideCrawlerTabsEnabled}`;
+    const isEditablePlaylist = useMemo(
+        () => isUserPlaylistName(playlistName),
+        [playlistName, dbRevision]
+    );
+    const showEditControls = editMode && isEditablePlaylist;
+
+    const playlistSongIds = useMemo(
+        () => new Set(playlistSongs.map((s) => s.id)),
+        [playlistSongs]
+    );
+
+    const scrollKey = `playlist|${selectedPlaylistId}|${listViewMode}|${playlistOrderStr}|${playlistSearchStr}|${hideCrawlerTabsEnabled}|${dbRevision}`;
 
     const resolvedIndex = useMemo(() => {
         if (currentIndex >= 0 && currentIndex < siblingPlaylists.length) {
@@ -89,7 +118,12 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
     );
 
     const swipeHandlers = useHorizontalSwipe({
-        enabled: !playlistModalVisible && siblingPlaylists.length > 1 && resolvedIndex >= 0,
+        enabled:
+            !playlistModalVisible &&
+            !addSongsModalVisible &&
+            !editMode &&
+            siblingPlaylists.length > 1 &&
+            resolvedIndex >= 0,
         onSwipeLeft: () => goToSiblingPlaylist(resolvedIndex + 1),
         onSwipeRight: () => goToSiblingPlaylist(resolvedIndex - 1),
     });
@@ -148,7 +182,55 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                 setPlaylistSongs(data.rows._array);
             })
             .catch((err) => console.error(err));
-    }, [selectedPlaylistId, playlistOrderStr, playlistSearchStr, hideCrawlerTabsEnabled, scrollKey]);
+    }, [
+        selectedPlaylistId,
+        playlistOrderStr,
+        playlistSearchStr,
+        hideCrawlerTabsEnabled,
+        dbRevision,
+        scrollKey,
+    ]);
+
+    useEffect(() => {
+        if (!addSongsModalVisible) return;
+        let isMounted = true;
+
+        const { sqlCondition, params: searchParams } = buildMultiTokenSearchClause(
+            addSongsQuery,
+            'songs.search_norm',
+            false
+        );
+        const conditions = [];
+        if (hideCrawlerTabsEnabled) {
+            conditions.push('COALESCE(songs.has_chords, 1) = 1');
+        }
+        if (sqlCondition) {
+            conditions.push(sqlCondition);
+        }
+        const whereClause =
+            conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+        const sql = `
+            SELECT songs.id, songs.name, bands.name AS band_name
+            FROM songs
+            INNER JOIN bands ON songs.band_id = bands.id
+            ${whereClause}
+            ORDER BY LOWER(songs.name) ASC, LOWER(bands.name) ASC
+            LIMIT ${ADD_SONGS_LIMIT};
+        `;
+
+        executeQuery(sql, searchParams)
+            .then((res) => {
+                if (isMounted) {
+                    setAddSongsCandidates(res.rows._array);
+                }
+            })
+            .catch((err) => console.error(err));
+
+        return () => {
+            isMounted = false;
+        };
+    }, [addSongsModalVisible, addSongsQuery, hideCrawlerTabsEnabled, dbRevision]);
 
     useEffect(() => {
         if (!isGridView || !gridScrollRef.current || playlistSongs.length === 0) {
@@ -178,6 +260,46 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                 scrollTop: el.scrollTop,
                 visibleCount: nextVisible,
             });
+        }
+    };
+
+    const openAddSongsModal = () => {
+        setPlaylistModalVisible(false);
+        setAddSongsQuery('');
+        setAddSongsModalVisible(true);
+    };
+
+    const handleRemoveSong = async (e, songId) => {
+        e.stopPropagation();
+        try {
+            const ok = await removeSongFromUserPlaylist(playlistName, songId);
+            if (ok) {
+                setPlaylistSongs((prev) => prev.filter((s) => s.id !== songId));
+                bumpDbRevision();
+            }
+        } catch (err) {
+            console.error(err);
+        }
+    };
+
+    const handleToggleCandidateSong = async (song) => {
+        const alreadyIn = playlistSongIds.has(song.id);
+        try {
+            if (alreadyIn) {
+                const ok = await removeSongFromUserPlaylist(playlistName, song.id);
+                if (ok) {
+                    setPlaylistSongs((prev) => prev.filter((s) => s.id !== song.id));
+                    bumpDbRevision();
+                }
+            } else {
+                const ok = await addSongToUserPlaylist(playlistName, song.id);
+                if (ok) {
+                    setPlaylistSongs((prev) => [...prev, song]);
+                    bumpDbRevision();
+                }
+            }
+        } catch (err) {
+            console.error(err);
         }
     };
 
@@ -268,8 +390,17 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                     </button>
                     <button
                         className="icon-btn"
-                        title="Sort Options"
-                        onClick={() => setPlaylistModalVisible(true)}>
+                        title="Options & Edit Mode"
+                        onClick={() => setPlaylistModalVisible(true)}
+                        style={
+                            editMode
+                                ? {
+                                      color: 'var(--accent-color)',
+                                      background: 'rgba(var(--accent-rgb, 37, 99, 235), 0.14)',
+                                      borderRadius: 8,
+                                  }
+                                : undefined
+                        }>
                         <MoreVertical size={22} />
                     </button>
                 </div>
@@ -285,7 +416,88 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                 />
             )}
 
-            {isGridView ? (
+            {editMode && (
+                <div
+                    style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '8px 14px',
+                        borderBottom: '1px solid var(--border-color)',
+                        background: 'rgba(var(--accent-rgb, 37, 99, 235), 0.1)',
+                        fontSize: '0.84rem',
+                        flexShrink: 0,
+                    }}>
+                    <span style={{ fontWeight: 700, color: 'var(--accent-color)' }}>
+                        {isEditablePlaylist
+                            ? 'Edit Mode'
+                            : 'Edit Mode (Built-in playlist)'}
+                    </span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        {isEditablePlaylist && (
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    padding: '5px 10px',
+                                    fontSize: '0.8rem',
+                                }}
+                                onClick={openAddSongsModal}>
+                                <Plus size={14} /> Add Songs...
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            className="btn-primary"
+                            style={{
+                                padding: '5px 10px',
+                                fontSize: '0.8rem',
+                                background: 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border-color)',
+                            }}
+                            onClick={() => setEditMode(false)}>
+                            Done
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {playlistSongs.length === 0 && !playlistSearchStr && isEditablePlaylist ? (
+                <main
+                    className="content-scroll"
+                    style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 12,
+                        padding: 24,
+                        textAlign: 'center',
+                        color: 'var(--text-secondary)',
+                    }}
+                    {...combinedTouchHandlers}>
+                    <div style={{ fontSize: '0.95rem' }}>
+                        This playlist has no songs yet.
+                    </div>
+                    <button
+                        type="button"
+                        className="btn-primary"
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '10px 16px',
+                        }}
+                        onClick={openAddSongsModal}>
+                        <Plus size={16} /> Add Songs...
+                    </button>
+                </main>
+            ) : isGridView ? (
                 <main
                     ref={gridScrollRef}
                     className="content-scroll"
@@ -306,7 +518,29 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                                         openSong(item, idx);
                                     }
                                 }}>
-                                <div style={{ fontWeight: 700 }}>{item.name}</div>
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'flex-start',
+                                        justifyContent: 'space-between',
+                                        gap: 6,
+                                    }}>
+                                    <div style={{ fontWeight: 700 }}>{item.name}</div>
+                                    {showEditControls && (
+                                        <button
+                                            type="button"
+                                            className="icon-btn"
+                                            title="Remove from playlist"
+                                            style={{
+                                                padding: 4,
+                                                color: '#dc2626',
+                                                flexShrink: 0,
+                                            }}
+                                            onClick={(e) => handleRemoveSong(e, item.id)}>
+                                            <Trash2 size={16} />
+                                        </button>
+                                    )}
+                                </div>
                                 {item.band_name && (
                                     <div
                                         style={{
@@ -331,15 +565,38 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                         style: { touchAction: 'pan-y' },
                     }}
                     renderItem={(item) => (
-                        <SongItem
-                            id={item.id}
-                            name={item.name}
-                            band_name={item.band_name}
-                            ft_band_name=""
-                            onNavigate={navigateWithSongSiblings}
-                            originStr={playlistName}
-                            scale={listScale}
-                        />
+                        <div
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                width: '100%',
+                            }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                                <SongItem
+                                    id={item.id}
+                                    name={item.name}
+                                    band_name={item.band_name}
+                                    ft_band_name=""
+                                    onNavigate={navigateWithSongSiblings}
+                                    originStr={playlistName}
+                                    scale={listScale}
+                                />
+                            </div>
+                            {showEditControls && (
+                                <button
+                                    type="button"
+                                    className="icon-btn"
+                                    title="Remove from playlist"
+                                    style={{
+                                        padding: '6px 10px',
+                                        color: '#dc2626',
+                                        flexShrink: 0,
+                                    }}
+                                    onClick={(e) => handleRemoveSong(e, item.id)}>
+                                    <Trash2 size={17} />
+                                </button>
+                            )}
+                        </div>
                     )}
                 />
             )}
@@ -347,6 +604,67 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
             {playlistModalVisible && (
                 <div className="modal-backdrop" onClick={() => setPlaylistModalVisible(false)}>
                     <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+                        {/* General Edit Mode Switch */}
+                        <div
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                paddingBottom: 12,
+                                marginBottom: 12,
+                                borderBottom: '1px solid var(--border-color)',
+                            }}>
+                            <div
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    fontWeight: 700,
+                                }}>
+                                <Pencil size={16} />
+                                Edit Mode
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setEditMode(!editMode);
+                                    setPlaylistModalVisible(false);
+                                }}
+                                style={{
+                                    padding: '5px 12px',
+                                    borderRadius: 999,
+                                    border: '1px solid var(--border-color)',
+                                    fontWeight: 700,
+                                    fontSize: '0.8rem',
+                                    background: editMode
+                                        ? 'var(--accent-color)'
+                                        : 'var(--bg-primary)',
+                                    color: editMode ? '#ffffff' : 'var(--text-primary)',
+                                    cursor: 'pointer',
+                                }}>
+                                {editMode ? 'ON' : 'OFF'}
+                            </button>
+                        </div>
+
+                        {isEditablePlaylist && (
+                            <div style={{ marginBottom: 14 }}>
+                                <button
+                                    type="button"
+                                    className="btn-primary"
+                                    style={{
+                                        width: '100%',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 6,
+                                        padding: '10px 14px',
+                                    }}
+                                    onClick={openAddSongsModal}>
+                                    <Plus size={16} /> Add Songs...
+                                </button>
+                            </div>
+                        )}
+
                         <p style={{ marginTop: 0 }}>Order:</p>
                         <button
                             className="modal-sort-option"
@@ -394,6 +712,150 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                                 onClick={() => setPlaylistModalVisible(false)}>
                                 Close
                             </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {addSongsModalVisible && (
+                <div
+                    className="modal-backdrop"
+                    onClick={() => setAddSongsModalVisible(false)}>
+                    <div
+                        className="modal-card"
+                        style={{
+                            width: 'min(92vw, 480px)',
+                            maxHeight: '82vh',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            padding: 0,
+                            overflow: 'hidden',
+                        }}
+                        onClick={(e) => e.stopPropagation()}>
+                        <div
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                padding: '12px 14px',
+                                borderBottom: '1px solid var(--border-color)',
+                                fontWeight: 700,
+                            }}>
+                            <span>Add Songs to &ldquo;{playlistName}&rdquo;</span>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{ padding: '5px 12px', fontSize: '0.82rem' }}
+                                onClick={() => setAddSongsModalVisible(false)}>
+                                Done
+                            </button>
+                        </div>
+
+                        <SearchBar
+                            placeholder="Search song (or key:G, -capo, lyrics:...)"
+                            value={addSongsQuery}
+                            onChange={setAddSongsQuery}
+                            onClear={() => setAddSongsQuery('')}
+                            showDorksHelp={true}
+                        />
+
+                        <div
+                            style={{
+                                flex: 1,
+                                overflowY: 'auto',
+                                WebkitOverflowScrolling: 'touch',
+                            }}>
+                            {addSongsCandidates.length === 0 ? (
+                                <div
+                                    style={{
+                                        padding: 20,
+                                        textAlign: 'center',
+                                        color: 'var(--text-secondary)',
+                                        fontSize: '0.9rem',
+                                    }}>
+                                    No matching songs found.
+                                </div>
+                            ) : (
+                                addSongsCandidates.map((song) => {
+                                    const inPlaylist = playlistSongIds.has(song.id);
+                                    return (
+                                        <div
+                                            key={song.id}
+                                            role="button"
+                                            tabIndex={0}
+                                            onClick={() => handleToggleCandidateSong(song)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    handleToggleCandidateSong(song);
+                                                }
+                                            }}
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                gap: 10,
+                                                padding: '10px 14px',
+                                                borderBottom: '1px solid var(--border-color)',
+                                                background: inPlaylist
+                                                    ? 'rgba(var(--accent-rgb, 37, 99, 235), 0.1)'
+                                                    : 'transparent',
+                                                cursor: 'pointer',
+                                            }}>
+                                            <div style={{ minWidth: 0, flex: 1 }}>
+                                                <div
+                                                    style={{
+                                                        fontWeight: 700,
+                                                        fontSize: '0.92rem',
+                                                        color: 'var(--text-primary)',
+                                                        wordBreak: 'break-word',
+                                                    }}>
+                                                    {song.name}
+                                                </div>
+                                                {song.band_name && (
+                                                    <div
+                                                        style={{
+                                                            fontSize: '0.8rem',
+                                                            color: 'var(--text-secondary)',
+                                                        }}>
+                                                        {song.band_name}
+                                                    </div>
+                                                )}
+                                            </div>
+                                            <span
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: 4,
+                                                    padding: '4px 10px',
+                                                    borderRadius: 999,
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: 700,
+                                                    flexShrink: 0,
+                                                    border: inPlaylist
+                                                        ? '1px solid var(--accent-color)'
+                                                        : '1px solid var(--border-color)',
+                                                    background: inPlaylist
+                                                        ? 'var(--accent-color)'
+                                                        : 'var(--bg-primary)',
+                                                    color: inPlaylist
+                                                        ? '#ffffff'
+                                                        : 'var(--text-primary)',
+                                                }}>
+                                                {inPlaylist ? (
+                                                    <>
+                                                        <Check size={13} /> Added
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Plus size={13} /> Add
+                                                    </>
+                                                )}
+                                            </span>
+                                        </div>
+                                    );
+                                })
+                            )}
                         </div>
                     </div>
                 </div>

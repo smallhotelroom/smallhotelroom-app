@@ -1,6 +1,6 @@
 /**
  * @file src/shared/database.js
- * @version 3.9.0
+ * @version 3.10.0
  */
 import * as sqlJsModule from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -14,7 +14,7 @@ import {
     populateDatabaseMeta,
 } from './dbMerger';
 
-export const __version__ = '3.9.0';
+export const __version__ = '3.10.0';
 
 const initSqlJs = sqlJsModule.default || sqlJsModule;
 
@@ -100,6 +100,14 @@ async function idbClear() {
     }
 }
 
+function queryOneRow(db, sql, params = []) {
+    const stmt = db.prepare(sql);
+    stmt.bind(params);
+    const row = stmt.step() ? stmt.getAsObject() : null;
+    stmt.free();
+    return row;
+}
+
 // --- User Playlists & Custom Manual Order (Persistent JSON layered onto SQLite) ---
 
 export function getUserPlaylists() {
@@ -141,18 +149,21 @@ export function saveCustomPlaylistOrder(orderedNames) {
     localStorage.setItem(PLAYLIST_ORDER_STORAGE_KEY, JSON.stringify(cleaned));
 }
 
+function songRefMatches(ref, songRow) {
+    if (!ref || !songRow) return false;
+    if (ref.content_hash && songRow.content_hash) {
+        return ref.content_hash === songRow.content_hash;
+    }
+    return (
+        normalizeSearchText(ref.name) === normalizeSearchText(songRow.name) &&
+        normalizeSearchText(ref.band_name) === normalizeSearchText(songRow.band_name)
+    );
+}
+
 function applyUserPlaylistsToDb(db) {
     if (!db) return db;
     const userPlaylists = getUserPlaylists();
     if (userPlaylists.length === 0) return db;
-
-    const queryOne = (sql, params = []) => {
-        const stmt = db.prepare(sql);
-        stmt.bind(params);
-        const row = stmt.step() ? stmt.getAsObject() : null;
-        stmt.free();
-        return row;
-    };
 
     try {
         db.run('BEGIN TRANSACTION;');
@@ -161,7 +172,8 @@ function applyUserPlaylistsToDb(db) {
             if (!cleanName) continue;
             const norm = normalizeSearchText(cleanName);
 
-            let plRow = queryOne(
+            let plRow = queryOneRow(
+                db,
                 'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
                 [cleanName]
             );
@@ -171,20 +183,22 @@ function applyUserPlaylistsToDb(db) {
                     cleanName,
                     norm,
                 ]);
-                plId = queryOne('SELECT last_insert_rowid() AS id;')?.id;
+                plId = queryOneRow(db, 'SELECT last_insert_rowid() AS id;')?.id;
             }
             if (!plId || !Array.isArray(upl.songRefs)) continue;
 
             for (const ref of upl.songRefs) {
                 let songRow = null;
                 if (ref.content_hash) {
-                    songRow = queryOne(
+                    songRow = queryOneRow(
+                        db,
                         'SELECT id FROM songs WHERE content_hash = ? LIMIT 1;',
                         [ref.content_hash]
                     );
                 }
                 if (!songRow && ref.name && ref.band_name) {
-                    songRow = queryOne(
+                    songRow = queryOneRow(
+                        db,
                         `SELECT songs.id FROM songs
                          INNER JOIN bands ON songs.band_id = bands.id
                          WHERE LOWER(songs.name) = LOWER(?) AND LOWER(bands.name) = LOWER(?)
@@ -194,7 +208,8 @@ function applyUserPlaylistsToDb(db) {
                 }
                 if (!songRow) continue;
 
-                const exists = queryOne(
+                const exists = queryOneRow(
+                    db,
                     'SELECT 1 AS ok FROM playlists_songs WHERE playlist_id = ? AND song_id = ? LIMIT 1;',
                     [plId, songRow.id]
                 );
@@ -224,23 +239,19 @@ export async function createUserPlaylist(rawName) {
     }
 
     const db = await initDatabase();
-    const stmt = db.prepare(
-        'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;'
+    const existing = queryOneRow(
+        db,
+        'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
+        [cleanName]
     );
-    stmt.bind([cleanName]);
-    const alreadyExists = stmt.step();
-    stmt.free();
 
-    if (alreadyExists) {
+    if (existing) {
         throw new Error(`A playlist named "${cleanName}" already exists.`);
     }
 
     const norm = normalizeSearchText(cleanName);
     db.run('INSERT INTO playlists (name, search_norm) VALUES (?, ?);', [cleanName, norm]);
-    const idStmt = db.prepare('SELECT last_insert_rowid() AS id;');
-    idStmt.step();
-    const newId = idStmt.getAsObject().id;
-    idStmt.free();
+    const newId = queryOneRow(db, 'SELECT last_insert_rowid() AS id;')?.id;
 
     const list = getUserPlaylists();
     list.push({
@@ -276,17 +287,106 @@ export async function deleteUserPlaylist(rawName) {
     }
 
     const db = await initDatabase();
-    const stmt = db.prepare(
-        'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;'
+    const row = queryOneRow(
+        db,
+        'SELECT id FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
+        [cleanName]
     );
-    stmt.bind([cleanName]);
-    const row = stmt.step() ? stmt.getAsObject() : null;
-    stmt.free();
 
     if (row?.id) {
         db.run('DELETE FROM playlists_songs WHERE playlist_id = ?;', [row.id]);
         db.run('DELETE FROM playlists WHERE id = ?;', [row.id]);
     }
+}
+
+export async function addSongToUserPlaylist(rawPlaylistName, songId) {
+    const cleanName = String(rawPlaylistName || '').trim();
+    if (!cleanName || songId === undefined || songId === null) return false;
+
+    const db = await initDatabase();
+    const plRow = queryOneRow(
+        db,
+        'SELECT id, name FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
+        [cleanName]
+    );
+    const songRow = queryOneRow(
+        db,
+        `SELECT songs.id, songs.content_hash, songs.name, bands.name AS band_name
+         FROM songs
+         INNER JOIN bands ON songs.band_id = bands.id
+         WHERE songs.id = ? LIMIT 1;`,
+        [songId]
+    );
+    if (!plRow || !songRow) return false;
+
+    const targetNorm = normalizeSearchText(cleanName);
+    const list = getUserPlaylists();
+    const uplIdx = list.findIndex((p) => normalizeSearchText(p.name) === targetNorm);
+    if (uplIdx === -1) return false;
+
+    const exists = queryOneRow(
+        db,
+        'SELECT 1 AS ok FROM playlists_songs WHERE playlist_id = ? AND song_id = ? LIMIT 1;',
+        [plRow.id, songRow.id]
+    );
+    if (!exists) {
+        db.run('INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);', [
+            plRow.id,
+            songRow.id,
+        ]);
+    }
+
+    const songRefs = Array.isArray(list[uplIdx].songRefs) ? [...list[uplIdx].songRefs] : [];
+    if (!songRefs.some((r) => songRefMatches(r, songRow))) {
+        songRefs.push({
+            content_hash: songRow.content_hash || null,
+            name: songRow.name,
+            band_name: songRow.band_name,
+        });
+        list[uplIdx] = { ...list[uplIdx], songRefs };
+        saveUserPlaylists(list);
+    }
+
+    return true;
+}
+
+export async function removeSongFromUserPlaylist(rawPlaylistName, songId) {
+    const cleanName = String(rawPlaylistName || '').trim();
+    if (!cleanName || songId === undefined || songId === null) return false;
+
+    const db = await initDatabase();
+    const plRow = queryOneRow(
+        db,
+        'SELECT id, name FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
+        [cleanName]
+    );
+    const songRow = queryOneRow(
+        db,
+        `SELECT songs.id, songs.content_hash, songs.name, bands.name AS band_name
+         FROM songs
+         INNER JOIN bands ON songs.band_id = bands.id
+         WHERE songs.id = ? LIMIT 1;`,
+        [songId]
+    );
+    if (!plRow) return false;
+
+    const targetNorm = normalizeSearchText(cleanName);
+    const list = getUserPlaylists();
+    const uplIdx = list.findIndex((p) => normalizeSearchText(p.name) === targetNorm);
+    if (uplIdx === -1) return false;
+
+    db.run('DELETE FROM playlists_songs WHERE playlist_id = ? AND song_id = ?;', [
+        plRow.id,
+        songId,
+    ]);
+
+    if (songRow && Array.isArray(list[uplIdx].songRefs)) {
+        const nextRefs = list[uplIdx].songRefs.filter((r) => !songRefMatches(r, songRow));
+        list[uplIdx] = { ...list[uplIdx], songRefs: nextRefs };
+        saveUserPlaylists(list);
+    }
+
+    return true;
 }
 
 async function getSqlEngine() {
