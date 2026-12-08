@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file scripts/build-pdf.mjs
- * @version 3.1.0
+ * @version 3.2.1
  * Builds printable LaTeX/PDF songbooks from Small Hotel Room SQLite databases.
  */
 import fs from 'node:fs';
@@ -21,7 +21,7 @@ import {
 } from '../src/shared/crawlerTransposer.js';
 import { parseSongSections } from '../src/shared/songSections.js';
 
-export const __version__ = '3.1.0';
+export const __version__ = '3.2.1';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,8 +49,19 @@ function loadPdfConfig() {
     return FALLBACK_SHR_CONFIG.pdf;
 }
 
+function normalizeUnicodeForPdfLatex(str) {
+    return String(str || '')
+        .replace(/[\u2018\u2019\u201B\u2032\u02BC]/g, "'")
+        .replace(/[\u201C\u201D\u2033]/g, '"')
+        .replace(/[\u2013\u2014\u2212]/g, '-')
+        .replace(/\u2026/g, '...')
+        .replace(/\u00A0/g, ' ')
+        .replace(/\u266D/g, 'b')
+        .replace(/\u266F/g, '#');
+}
+
 export function escapeLatex(str, preserveSpaces = false) {
-    const escaped = String(str || '')
+    const escaped = normalizeUnicodeForPdfLatex(str)
         .replace(/\t/g, '    ')
         .replace(/[\\{}#$%&_^~-]/g, (ch) => LATEX_ESCAPE_MAP[ch]);
 
@@ -284,6 +295,35 @@ function prepareCoverLogoPng(outDir) {
     return null;
 }
 
+function extractLatexDiagnostics(rawOutput, logPath) {
+    let combined = String(rawOutput || '');
+    if (logPath && fs.existsSync(logPath)) {
+        try {
+            combined += '\n' + fs.readFileSync(logPath, 'utf8');
+        } catch {}
+    }
+
+    const missingFiles = new Set();
+    for (const m of combined.matchAll(/! LaTeX Error: File [`']([^`']+)' not found\./g)) {
+        missingFiles.add(m[1]);
+    }
+
+    const errorLines = [];
+    const seen = new Set();
+    for (const line of combined.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('!') && !seen.has(trimmed)) {
+            seen.add(trimmed);
+            errorLines.push(trimmed);
+        }
+    }
+
+    return {
+        missingFiles: [...missingFiles],
+        errorLines: errorLines.slice(0, 10),
+    };
+}
+
 async function main() {
     const pdfCfg = loadPdfConfig();
     const args = process.argv.slice(2);
@@ -458,7 +498,7 @@ ${palettePreamble}
     \\vspace{0.5cm}
     {\\Large Songbook \\& Chord Reference\\par}
     \\vspace{1.2cm}
-    {\\large ${songs.length} Songs \\cdot\\ ${bandSet.size} Bands\\par}
+    {\\large ${songs.length} Songs $\\cdot$ ${bandSet.size} Bands\\par}
     \\vspace*{\\fill}
     {\\normalsize\\ttfamily ${escapeLatex(todayStr)}\\par}
 \\end{titlepage}
@@ -485,7 +525,11 @@ ${songIndexEntries.join('\n')}
 \\end{document}
 `.trim();
 
-    const texPath = path.join(outDir, `shr-songbook-${modeSuffix}.tex`);
+    const baseName = `shr-songbook-${modeSuffix}`;
+    const texPath = path.join(outDir, `${baseName}.tex`);
+    const pdfPath = path.join(outDir, `${baseName}.pdf`);
+    const logPath = path.join(outDir, `${baseName}.log`);
+
     fs.writeFileSync(texPath, texDocument, 'utf8');
     console.log(
         `✅ Wrote LaTeX source (${useColor ? 'COLOR' : 'B/W'} palette, translations: ${includeTranslations ? `ON [${translationCount}]` : 'OFF'}): ${texPath} (${songs.length} songs)`
@@ -494,16 +538,41 @@ ${songIndexEntries.join('\n')}
     const pdflatexCheck = spawnSync('pdflatex', ['--version'], { stdio: 'ignore' });
     if (!pdflatexCheck.error && pdflatexCheck.status === 0) {
         console.log(`🖨️  Compiling PDF via pdflatex (2 passes for TOC & Song Index)...`);
+        if (fs.existsSync(pdfPath)) {
+            fs.unlinkSync(pdfPath);
+        }
+
         for (let pass = 1; pass <= 2; pass++) {
-            spawnSync(
+            const res = spawnSync(
                 'pdflatex',
                 ['-interaction=nonstopmode', `-output-directory=${outDir}`, texPath],
-                { cwd: outDir, stdio: 'ignore' }
+                { cwd: outDir, encoding: 'utf8' }
             );
+
+            if (res.error || res.status !== 0) {
+                const { missingFiles, errorLines } = extractLatexDiagnostics(
+                    `${res.stdout || ''}\n${res.stderr || ''}`,
+                    logPath
+                );
+                const details = [];
+                if (missingFiles.length > 0) {
+                    details.push(`Missing LaTeX package/file(s): ${missingFiles.join(', ')}`);
+                }
+                if (errorLines.length > 0) {
+                    details.push(`LaTeX errors:\n  ${errorLines.join('\n  ')}`);
+                }
+                details.push(`Full log: ${logPath}`);
+                throw new Error(
+                    `pdflatex failed on pass ${pass} (exit code ${res.status ?? 'unknown'}).\n${details.join('\n')}`
+                );
+            }
         }
-        console.log(
-            `🎉 Generated PDF: ${path.join(outDir, `shr-songbook-${modeSuffix}.pdf`)}`
-        );
+
+        if (!fs.existsSync(pdfPath)) {
+            throw new Error(`pdflatex exited 0 but PDF was not created at ${pdfPath}. See ${logPath}.`);
+        }
+
+        console.log(`🎉 Generated PDF: ${pdfPath}`);
     } else {
         console.log(
             `ℹ️  'pdflatex' not found in PATH; .tex file is ready at ${texPath}.`
