@@ -1,11 +1,13 @@
 /**
  * @file src/screens/PlaylistScreen.jsx
- * @version 2.12.0
+ * @version 2.13.0
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+    ArrowDown,
     ArrowLeft,
     ArrowRight,
+    ArrowUp,
     Check,
     LayoutGrid,
     List,
@@ -22,6 +24,7 @@ import executeQuery, {
     addSongToUserPlaylist,
     isUserPlaylistName,
     removeSongFromUserPlaylist,
+    reorderUserPlaylistSongs,
 } from '../shared/database';
 import { buildMultiTokenSearchClause } from '../shared/dbMerger';
 import {
@@ -34,7 +37,7 @@ import {
 import usePinchZoom from '../shared/usePinchZoom';
 import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 
-export const __version__ = '2.12.0';
+export const __version__ = '2.13.0';
 
 const GRID_PAGE_SIZE = 80;
 const ADD_SONGS_LIMIT = 100;
@@ -79,6 +82,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
         [playlistName, dbRevision]
     );
     const showEditControls = editMode && isEditablePlaylist;
+    const canReorderSongs = showEditControls && !playlistSearchStr.trim();
 
     const playlistSongIds = useMemo(
         () => new Set(playlistSongs.map((s) => s.id)),
@@ -173,11 +177,12 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
         );
         const hasChordsClause = hideCrawlerTabsEnabled ? ' AND songs.has_chords = 1' : '';
         const searchClause = sqlCondition ? ` AND (${sqlCondition})` : '';
+        const orderClause = playlistOrderStr || ' ORDER BY playlists_songs.id ASC';
         const params = [selectedPlaylistId, ...searchParams];
 
         const queryStr =
             'SELECT songs.id, songs.name, bands.name AS band_name FROM playlists_songs INNER JOIN songs ON playlists_songs.song_id = songs.id INNER JOIN bands ON songs.band_id = bands.id WHERE playlists_songs.playlist_id = ?';
-        executeQuery(queryStr + hasChordsClause + searchClause + playlistOrderStr + ';', params)
+        executeQuery(queryStr + hasChordsClause + searchClause + orderClause + ';', params)
             .then((data) => {
                 setPlaylistSongs(data.rows._array);
             })
@@ -282,6 +287,30 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
         }
     };
 
+    const handleMoveSong = async (e, idx, direction) => {
+        e.stopPropagation();
+        const targetIdx = idx + direction;
+        if (targetIdx < 0 || targetIdx >= playlistSongs.length) return;
+
+        const nextSongs = [...playlistSongs];
+        const [moved] = nextSongs.splice(idx, 1);
+        nextSongs.splice(targetIdx, 0, moved);
+
+        setPlaylistSongs(nextSongs);
+        if (playlistOrderStr !== '') {
+            setPlaylistOrderStr('');
+        }
+        try {
+            await reorderUserPlaylistSongs(
+                playlistName,
+                nextSongs.map((s) => s.id)
+            );
+            bumpDbRevision();
+        } catch (err) {
+            console.error(err);
+        }
+    };
+
     const handleToggleCandidateSong = async (song) => {
         const alreadyIn = playlistSongIds.has(song.id);
         try {
@@ -363,6 +392,52 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
             },
         });
     };
+
+    const renderSongEditControls = (item, idx) => (
+        <div
+            style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                flexShrink: 0,
+            }}
+            onClick={(e) => e.stopPropagation()}>
+            {canReorderSongs && (
+                <>
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        title="Move Up"
+                        disabled={idx <= 0}
+                        style={{ padding: 4, opacity: idx <= 0 ? 0.35 : 1 }}
+                        onClick={(e) => handleMoveSong(e, idx, -1)}>
+                        <ArrowUp size={16} />
+                    </button>
+                    <button
+                        type="button"
+                        className="icon-btn"
+                        title="Move Down"
+                        disabled={idx < 0 || idx >= playlistSongs.length - 1}
+                        style={{
+                            padding: 4,
+                            opacity:
+                                idx < 0 || idx >= playlistSongs.length - 1 ? 0.35 : 1,
+                        }}
+                        onClick={(e) => handleMoveSong(e, idx, 1)}>
+                        <ArrowDown size={16} />
+                    </button>
+                </>
+            )}
+            <button
+                type="button"
+                className="icon-btn"
+                title="Remove from playlist"
+                style={{ padding: 4, color: '#dc2626' }}
+                onClick={(e) => handleRemoveSong(e, item.id)}>
+                <Trash2 size={16} />
+            </button>
+        </div>
+    );
 
     return (
         <>
@@ -526,20 +601,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                                         gap: 6,
                                     }}>
                                     <div style={{ fontWeight: 700 }}>{item.name}</div>
-                                    {showEditControls && (
-                                        <button
-                                            type="button"
-                                            className="icon-btn"
-                                            title="Remove from playlist"
-                                            style={{
-                                                padding: 4,
-                                                color: '#dc2626',
-                                                flexShrink: 0,
-                                            }}
-                                            onClick={(e) => handleRemoveSong(e, item.id)}>
-                                            <Trash2 size={16} />
-                                        </button>
-                                    )}
+                                    {showEditControls && renderSongEditControls(item, idx)}
                                 </div>
                                 {item.band_name && (
                                     <div
@@ -564,40 +626,34 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                         ...combinedTouchHandlers,
                         style: { touchAction: 'pan-y' },
                     }}
-                    renderItem={(item) => (
-                        <div
-                            style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                width: '100%',
-                            }}>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                                <SongItem
-                                    id={item.id}
-                                    name={item.name}
-                                    band_name={item.band_name}
-                                    ft_band_name=""
-                                    onNavigate={navigateWithSongSiblings}
-                                    originStr={playlistName}
-                                    scale={listScale}
-                                />
+                    renderItem={(item) => {
+                        const idx = playlistSongs.findIndex((s) => s.id === item.id);
+                        return (
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    width: '100%',
+                                }}>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                    <SongItem
+                                        id={item.id}
+                                        name={item.name}
+                                        band_name={item.band_name}
+                                        ft_band_name=""
+                                        onNavigate={navigateWithSongSiblings}
+                                        originStr={playlistName}
+                                        scale={listScale}
+                                    />
+                                </div>
+                                {showEditControls && (
+                                    <div style={{ paddingRight: 8 }}>
+                                        {renderSongEditControls(item, idx)}
+                                    </div>
+                                )}
                             </div>
-                            {showEditControls && (
-                                <button
-                                    type="button"
-                                    className="icon-btn"
-                                    title="Remove from playlist"
-                                    style={{
-                                        padding: '6px 10px',
-                                        color: '#dc2626',
-                                        flexShrink: 0,
-                                    }}
-                                    onClick={(e) => handleRemoveSong(e, item.id)}>
-                                    <Trash2 size={17} />
-                                </button>
-                            )}
-                        </div>
-                    )}
+                        );
+                    }}
                 />
             )}
 

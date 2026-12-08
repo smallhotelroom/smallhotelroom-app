@@ -1,6 +1,6 @@
 /**
  * @file src/shared/database.js
- * @version 3.10.0
+ * @version 3.11.0
  */
 import * as sqlJsModule from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -14,7 +14,7 @@ import {
     populateDatabaseMeta,
 } from './dbMerger';
 
-export const __version__ = '3.10.0';
+export const __version__ = '3.11.0';
 
 const initSqlJs = sqlJsModule.default || sqlJsModule;
 
@@ -108,6 +108,17 @@ function queryOneRow(db, sql, params = []) {
     return row;
 }
 
+function queryAllRows(db, sql, params = []) {
+    const stmt = db.prepare(sql);
+    stmt.bind(params);
+    const rows = [];
+    while (stmt.step()) {
+        rows.push(stmt.getAsObject());
+    }
+    stmt.free();
+    return rows;
+}
+
 // --- User Playlists & Custom Manual Order (Persistent JSON layered onto SQLite) ---
 
 export function getUserPlaylists() {
@@ -198,7 +209,6 @@ function applyUserPlaylistsToDb(db) {
                 }
                 if (!songRow && ref.name && ref.band_name) {
                     songRow = queryOneRow(
-                        db,
                         `SELECT songs.id FROM songs
                          INNER JOIN bands ON songs.band_id = bands.id
                          WHERE LOWER(songs.name) = LOWER(?) AND LOWER(bands.name) = LOWER(?)
@@ -385,6 +395,80 @@ export async function removeSongFromUserPlaylist(rawPlaylistName, songId) {
         list[uplIdx] = { ...list[uplIdx], songRefs: nextRefs };
         saveUserPlaylists(list);
     }
+
+    return true;
+}
+
+export async function reorderUserPlaylistSongs(rawPlaylistName, orderedSongIds = []) {
+    const cleanName = String(rawPlaylistName || '').trim();
+    if (!cleanName || !Array.isArray(orderedSongIds)) return false;
+
+    const db = await initDatabase();
+    const plRow = queryOneRow(
+        db,
+        'SELECT id, name FROM playlists WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1;',
+        [cleanName]
+    );
+    if (!plRow) return false;
+
+    const targetNorm = normalizeSearchText(cleanName);
+    const list = getUserPlaylists();
+    const uplIdx = list.findIndex((p) => normalizeSearchText(p.name) === targetNorm);
+    if (uplIdx === -1) return false;
+
+    const existingRows = queryAllRows(
+        db,
+        `SELECT songs.id, songs.content_hash, songs.name, bands.name AS band_name
+         FROM playlists_songs
+         INNER JOIN songs ON playlists_songs.song_id = songs.id
+         INNER JOIN bands ON songs.band_id = bands.id
+         WHERE playlists_songs.playlist_id = ?
+         ORDER BY playlists_songs.id ASC;`,
+        [plRow.id]
+    );
+
+    const rowById = new Map(existingRows.map((r) => [r.id, r]));
+    const finalRows = [];
+    const seenIds = new Set();
+
+    for (const id of orderedSongIds) {
+        if (rowById.has(id) && !seenIds.has(id)) {
+            finalRows.push(rowById.get(id));
+            seenIds.add(id);
+        }
+    }
+    for (const r of existingRows) {
+        if (!seenIds.has(r.id)) {
+            finalRows.push(r);
+            seenIds.add(r.id);
+        }
+    }
+
+    try {
+        db.run('BEGIN TRANSACTION;');
+        db.run('DELETE FROM playlists_songs WHERE playlist_id = ?;', [plRow.id]);
+        for (const r of finalRows) {
+            db.run('INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);', [
+                plRow.id,
+                r.id,
+            ]);
+        }
+        db.run('COMMIT;');
+    } catch (err) {
+        try {
+            db.run('ROLLBACK;');
+        } catch {}
+        console.error('Failed to reorder playlist songs:', err);
+        return false;
+    }
+
+    const nextRefs = finalRows.map((r) => ({
+        content_hash: r.content_hash || null,
+        name: r.name,
+        band_name: r.band_name,
+    }));
+    list[uplIdx] = { ...list[uplIdx], songRefs: nextRefs };
+    saveUserPlaylists(list);
 
     return true;
 }
