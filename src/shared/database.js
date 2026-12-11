@@ -1,6 +1,6 @@
 /**
  * @file src/shared/database.js
- * @version 4.0.0
+ * @version 4.1.0
  */
 import * as sqlJsModule from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -13,9 +13,10 @@ import {
     mergeDatabasesInPriorityOrder,
     normalizeSearchText,
     populateDatabaseMeta,
+    readOverrideHashes,
 } from './dbMerger';
 
-export const __version__ = '4.0.0';
+export const __version__ = '4.1.0';
 
 const initSqlJs = sqlJsModule.default || sqlJsModule;
 
@@ -39,6 +40,109 @@ let cachedDefaultBytes = null;
 // Synchronous caches kept in sync with the active layer stack
 let cachedBuiltinPlaylistNorms = new Set();
 let cachedEditablePlaylists = [];
+
+// Pure-JS SHA-256 fallback (used only when Web Crypto `crypto.subtle` is unavailable, e.g. HTTP LAN)
+const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+function sha256HexSync(str) {
+    const bytes = new TextEncoder().encode(str);
+    const bitLen = bytes.length * 8;
+    const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+    const buf = new Uint8Array(paddedLen);
+    buf.set(bytes);
+    buf[bytes.length] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+    dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+    let h0 = 0x6a09e667,
+        h1 = 0xbb67ae85,
+        h2 = 0x3c6ef372,
+        h3 = 0xa54ff53a,
+        h4 = 0x510e527f,
+        h5 = 0x9b05688c,
+        h6 = 0x1f83d9ab,
+        h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+    for (let i = 0; i < paddedLen; i += 64) {
+        for (let j = 0; j < 16; j++) w[j] = dv.getUint32(i + j * 4, false);
+        for (let j = 16; j < 64; j++) {
+            const s0 = rotr(w[j - 15], 7) ^ rotr(w[j - 15], 18) ^ (w[j - 15] >>> 3);
+            const s1 = rotr(w[j - 2], 17) ^ rotr(w[j - 2], 19) ^ (w[j - 2] >>> 10);
+            w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
+        }
+        let a = h0,
+            b = h1,
+            c = h2,
+            d = h3,
+            e = h4,
+            f = h5,
+            g = h6,
+            h = h7;
+        for (let j = 0; j < 64; j++) {
+            const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            const ch = (e & f) ^ (~e & g);
+            const t1 = (h + S1 + ch + SHA256_K[j] + w[j]) >>> 0;
+            const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            const maj = (a & b) ^ (a & c) ^ (b & c);
+            const t2 = (S0 + maj) >>> 0;
+            h = g;
+            g = f;
+            f = e;
+            e = (d + t1) >>> 0;
+            d = c;
+            c = b;
+            b = a;
+            a = (t1 + t2) >>> 0;
+        }
+        h0 = (h0 + a) >>> 0;
+        h1 = (h1 + b) >>> 0;
+        h2 = (h2 + c) >>> 0;
+        h3 = (h3 + d) >>> 0;
+        h4 = (h4 + e) >>> 0;
+        h5 = (h5 + f) >>> 0;
+        h6 = (h6 + g) >>> 0;
+        h7 = (h7 + h) >>> 0;
+    }
+
+    return [h0, h1, h2, h3, h4, h5, h6, h7]
+        .map((n) => n.toString(16).padStart(8, '0'))
+        .join('');
+}
+
+/**
+ * Computes the canonical 16-char SHA-256 `content_hash`, 1:1 identical to `scripts/build-db.mjs`.
+ */
+export async function computeSongContentHash(bandName, songName, contents) {
+    const cleanedContents = String(contents || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/[\s\n]+$/, '');
+    const rawHashInput = `${String(bandName || '').trim()}|${String(songName || '').trim()}|${cleanedContents}`;
+
+    if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+        try {
+            const encoded = new TextEncoder().encode(rawHashInput);
+            const digest = await crypto.subtle.digest('SHA-256', encoded);
+            const hex = Array.from(new Uint8Array(digest))
+                .map((b) => b.toString(16).padStart(2, '0'))
+                .join('');
+            return hex.slice(0, 16);
+        } catch {}
+    }
+
+    return sha256HexSync(rawHashInput).slice(0, 16);
+}
 
 function openIdb() {
     return new Promise((resolve, reject) => {
@@ -276,10 +380,6 @@ function getOrCreateBandInDb(targetDb, rawBandName) {
     return queryOneRow(targetDb, 'SELECT last_insert_rowid() AS id;')?.id;
 }
 
-/**
- * Ensures a song (plus its primary band and featuring bands) exists in `targetLayerDb`,
- * copying it from `srcDb` if needed so every RW layer stays 100% self-contained.
- */
 function copySongRowIntoLayerDb(srcDb, targetLayerDb, srcSongId) {
     const s = queryOneRow(
         srcDb,
@@ -357,13 +457,99 @@ function copySongRowIntoLayerDb(srcDb, targetLayerDb, srcSongId) {
     return newSongId;
 }
 
-function finalizeRwLayerUpdate(layerEntry, layerDb) {
+function upsertSongFieldsIntoDb(targetDb, fields, existingSongId = null) {
+    const bandId = getOrCreateBandInDb(targetDb, fields.band_name);
+    const ftNames = (fields.featuring_names || [])
+        .map((n) => String(n || '').trim())
+        .filter(Boolean);
+    const searchNorm = normalizeSearchText(
+        `${fields.band_name} ${ftNames.join(' ')} ${fields.name} ${fields.album || ''}`
+    );
+
+    const colValues = [
+        fields.content_hash,
+        fields.name,
+        bandId,
+        fields.origin_id ?? 0,
+        fields.has_chords ?? 1,
+        searchNorm,
+        fields.album ?? null,
+        fields.author ?? null,
+        fields.bpm ?? null,
+        fields.capo ?? null,
+        fields.duration ?? null,
+        fields.falsetto ?? null,
+        fields.highest ?? null,
+        fields.init_note ?? null,
+        fields.isrc ?? null,
+        fields.key ?? null,
+        fields.lang ?? null,
+        fields.license ?? null,
+        fields.musicians ?? null,
+        fields.spotify ?? null,
+        fields.time_signature ?? null,
+        fields.track ?? null,
+        fields.tuning ?? null,
+        fields.url ?? null,
+        fields.writer ?? null,
+        fields.youtube ?? null,
+        fields.contents ?? '',
+    ];
+
+    let songId = existingSongId;
+    if (songId) {
+        targetDb.run(
+            `UPDATE songs SET
+                content_hash = ?, name = ?, band_id = ?, origin_id = ?, has_chords = ?,
+                search_norm = ?, album = ?, author = ?, bpm = ?, capo = ?, duration = ?,
+                falsetto = ?, highest = ?, init_note = ?, isrc = ?, key = ?, lang = ?,
+                license = ?, musicians = ?, spotify = ?, time_signature = ?, track = ?,
+                tuning = ?, url = ?, writer = ?, youtube = ?, contents = ?
+             WHERE id = ?;`,
+            [...colValues, songId]
+        );
+        targetDb.run('DELETE FROM songs_ft_bands WHERE song_id = ?;', [songId]);
+    } else {
+        targetDb.run(
+            `INSERT INTO songs (
+                content_hash, name, band_id, origin_id, has_chords, search_norm, album, author, bpm, capo,
+                duration, falsetto, highest, init_note, isrc, key, lang, license, musicians,
+                spotify, time_signature, track, tuning, url, writer, youtube, contents
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+            colValues
+        );
+        songId = queryOneRow(targetDb, 'SELECT last_insert_rowid() AS id;')?.id;
+    }
+
+    for (const ftName of ftNames) {
+        const ftBandId = getOrCreateBandInDb(targetDb, ftName);
+        targetDb.run('INSERT INTO songs_ft_bands (song_id, ft_band_id) VALUES (?, ?);', [
+            songId,
+            ftBandId,
+        ]);
+    }
+
+    return songId;
+}
+
+function pruneOrphanBandsInDb(targetDb) {
+    targetDb.run(
+        `DELETE FROM bands
+         WHERE id NOT IN (SELECT band_id FROM songs)
+           AND id NOT IN (SELECT ft_band_id FROM songs_ft_bands);`
+    );
+}
+
+function finalizeRwLayerUpdate(layerEntry, layerDb, overrideHashes = null) {
+    const activeOverrides =
+        overrideHashes !== null ? overrideHashes : readOverrideHashes(layerDb);
     layerDb.run(INDEX_SQL);
     layerDb.run(UPDATE_BANDS_HAS_CHORDS_SQL);
     populateDatabaseMeta(layerDb, {
         layerId: layerEntry.id,
         packName: layerEntry.name,
         packType: layerEntry.isPersonal ? 'user_custom' : 'rw_layer',
+        overrideHashes: [...activeOverrides],
     });
     const stats = inspectDatabase(layerDb, layerEntry.name);
     const playlistNames = getDbPlaylistNames(layerDb);
@@ -407,7 +593,8 @@ function ensurePersonalLayerInStack(SQL, stack) {
                 enabled: true,
                 gitCommit: null,
             },
-            freshDb
+            freshDb,
+            new Set()
         );
     } finally {
         freshDb.close();
@@ -444,10 +631,6 @@ async function persistStackAndLiveDb(stack, liveDb) {
     syncEditablePlaylistsCacheFromStack(stack);
 }
 
-/**
- * One-time automatic migration: moves any legacy `shr_user_playlists_v1` JSON entries
- * from localStorage into the persistent `My Songbook` RW `.db` layer in IndexedDB.
- */
 async function migrateLegacyLocalStoragePlaylists(SQL) {
     if (typeof localStorage === 'undefined') return false;
     let legacyList = [];
@@ -554,6 +737,435 @@ async function migrateLegacyLocalStoragePlaylists(SQL) {
     }
 }
 
+// --- Public RW Song Mutations (Create / Edit / Revert / Delete / Export) ---
+
+export async function getSongEditStatus(songId) {
+    if (songId === undefined || songId === null) {
+        return { existsInBuiltin: false, hasRwOverride: false, isCustomOnly: false };
+    }
+    const SQL = await getSqlEngine();
+    const db = await initDatabase();
+    const songRow = queryOneRow(
+        db,
+        `SELECT songs.id, songs.content_hash, songs.name, bands.name AS band_name
+         FROM songs
+         INNER JOIN bands ON songs.band_id = bands.id
+         WHERE songs.id = ? LIMIT 1;`,
+        [songId]
+    );
+    if (!songRow) {
+        return { existsInBuiltin: false, hasRwOverride: false, isCustomOnly: false };
+    }
+
+    let existsInBuiltin = false;
+    const defaultBytes = await fetchDefaultDbBytes();
+    const builtinDb = new SQL.Database(defaultBytes);
+    try {
+        const match = findSongIdInLayerDb(builtinDb, {
+            name: songRow.name,
+            band_name: songRow.band_name,
+        });
+        existsInBuiltin = Boolean(match);
+    } finally {
+        builtinDb.close();
+    }
+
+    let hasRwOverride = false;
+    const stack = await getDatabaseLayerStack();
+    for (const layer of stack) {
+        if (layer.builtin || !layer.enabled || !layer.bytes) continue;
+        const ldb = new SQL.Database(layer.bytes);
+        try {
+            const overrides = readOverrideHashes(ldb);
+            if (songRow.content_hash && overrides.has(songRow.content_hash)) {
+                hasRwOverride = true;
+                break;
+            }
+        } finally {
+            ldb.close();
+        }
+    }
+
+    return {
+        existsInBuiltin,
+        hasRwOverride,
+        isCustomOnly: !existsInBuiltin,
+    };
+}
+
+export async function saveCustomSong(payload) {
+    const cleanName = String(payload?.name || '').trim();
+    const cleanBand = String(payload?.band_name || '').trim();
+    if (!cleanName) throw new Error('Song title cannot be empty.');
+    if (!cleanBand) throw new Error('Band / artist name cannot be empty.');
+
+    const cleanContents = String(payload?.contents || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/[\s\n]+$/, '');
+
+    const contentHash = await computeSongContentHash(cleanBand, cleanName, cleanContents);
+
+    const SQL = await getSqlEngine();
+    const db = await initDatabase();
+
+    let stack = await getDatabaseLayerStack();
+    const { stack: nextStack, layerIdx, needsFullRebuild } = ensurePersonalLayerInStack(
+        SQL,
+        stack
+    );
+    stack = nextStack;
+
+    const editingSongId =
+        payload?.songId !== undefined && payload?.songId !== null ? payload.songId : null;
+    let prevSongRow = null;
+    let prevExistsInBuiltin = false;
+
+    if (editingSongId !== null) {
+        prevSongRow = queryOneRow(
+            db,
+            `SELECT songs.id, songs.content_hash, songs.name, bands.name AS band_name
+             FROM songs
+             INNER JOIN bands ON songs.band_id = bands.id
+             WHERE songs.id = ? LIMIT 1;`,
+            [editingSongId]
+        );
+        if (prevSongRow) {
+            const defaultBytes = await fetchDefaultDbBytes();
+            const builtinDb = new SQL.Database(defaultBytes);
+            try {
+                prevExistsInBuiltin = Boolean(
+                    findSongIdInLayerDb(builtinDb, {
+                        name: prevSongRow.name,
+                        band_name: prevSongRow.band_name,
+                    })
+                );
+            } finally {
+                builtinDb.close();
+            }
+        }
+    }
+
+    const renamed =
+        prevSongRow &&
+        (prevSongRow.name.trim().toLowerCase() !== cleanName.toLowerCase() ||
+            prevSongRow.band_name.trim().toLowerCase() !== cleanBand.toLowerCase());
+
+    // Forking an Official song under a new title/band leaves the original Official song untouched
+    const inPlaceUpdate = Boolean(prevSongRow && (!prevExistsInBuiltin || !renamed));
+
+    const fields = {
+        content_hash: contentHash,
+        name: cleanName,
+        band_name: cleanBand,
+        origin_id: 0,
+        has_chords: 1,
+        album: payload.album?.trim() || null,
+        author: payload.author?.trim() || null,
+        bpm: payload.bpm ? Number(payload.bpm) : null,
+        capo:
+            payload.capo !== undefined && payload.capo !== null && payload.capo !== ''
+                ? Number(payload.capo)
+                : null,
+        duration:
+            payload.duration !== undefined && payload.duration !== null && payload.duration !== ''
+                ? Number(payload.duration)
+                : null,
+        falsetto: payload.falsetto?.trim() || null,
+        highest: payload.highest?.trim() || null,
+        init_note: payload.init_note?.trim() || null,
+        isrc: payload.isrc?.trim() || null,
+        key: payload.key?.trim() || null,
+        lang: payload.lang?.trim() || null,
+        license: payload.license?.trim() || null,
+        musicians: payload.musicians?.trim() || null,
+        spotify: payload.spotify?.trim() || null,
+        time_signature: payload.time_signature?.trim() || null,
+        track: payload.track ? Number(payload.track) : null,
+        tuning: payload.tuning?.trim() || null,
+        url: payload.url?.trim() || null,
+        writer: payload.writer?.trim() || null,
+        youtube: payload.youtube?.trim() || null,
+        featuring_names: Array.isArray(payload.featuring_names)
+            ? payload.featuring_names
+            : String(payload.featuring || '')
+                  .split(';')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+        contents: cleanContents,
+    };
+
+    const personalEntry = stack[layerIdx];
+    const personalDb = ensureSchemaColumns(new SQL.Database(personalEntry.bytes));
+
+    try {
+        const overrides = readOverrideHashes(personalDb);
+        personalDb.run('BEGIN TRANSACTION;');
+
+        let existingLayerSongId = null;
+        if (inPlaceUpdate && prevSongRow) {
+            existingLayerSongId = findSongIdInLayerDb(personalDb, {
+                content_hash: prevSongRow.content_hash,
+                name: prevSongRow.name,
+                band_name: prevSongRow.band_name,
+            });
+            if (prevSongRow.content_hash && prevSongRow.content_hash !== contentHash) {
+                overrides.delete(prevSongRow.content_hash);
+            }
+        }
+        if (!existingLayerSongId) {
+            existingLayerSongId = findSongIdInLayerDb(personalDb, {
+                content_hash: contentHash,
+                name: cleanName,
+                band_name: cleanBand,
+            });
+        }
+
+        upsertSongFieldsIntoDb(personalDb, fields, existingLayerSongId);
+        overrides.add(contentHash);
+        pruneOrphanBandsInDb(personalDb);
+        personalDb.run('COMMIT;');
+
+        stack[layerIdx] = finalizeRwLayerUpdate(personalEntry, personalDb, overrides);
+    } catch (err) {
+        try {
+            personalDb.run('ROLLBACK;');
+        } catch {}
+        throw err;
+    } finally {
+        personalDb.close();
+    }
+
+    let finalLiveSongId = null;
+    if (needsFullRebuild) {
+        await idbSet(IDB_KEY_STACK, stack);
+        const rebuilt = await rebuildMergedDatabase(stack);
+        finalLiveSongId = findSongIdInLayerDb(rebuilt, {
+            content_hash: contentHash,
+            name: cleanName,
+            band_name: cleanBand,
+        });
+    } else {
+        db.run('BEGIN TRANSACTION;');
+        try {
+            const targetLiveId = inPlaceUpdate
+                ? prevSongRow.id
+                : findSongIdInLayerDb(db, {
+                      content_hash: contentHash,
+                      name: cleanName,
+                      band_name: cleanBand,
+                  });
+            finalLiveSongId = upsertSongFieldsIntoDb(db, fields, targetLiveId);
+            db.run(UPDATE_BANDS_HAS_CHORDS_SQL);
+            const liveOverrides = readOverrideHashes(db);
+            if (inPlaceUpdate && prevSongRow?.content_hash) {
+                liveOverrides.delete(prevSongRow.content_hash);
+            }
+            liveOverrides.add(contentHash);
+            db.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?);', [
+                'override_hashes',
+                JSON.stringify([...liveOverrides]),
+            ]);
+            db.run('COMMIT;');
+        } catch (err) {
+            try {
+                db.run('ROLLBACK;');
+            } catch {}
+            throw err;
+        }
+        await persistStackAndLiveDb(stack, db);
+    }
+
+    return {
+        id: finalLiveSongId,
+        name: cleanName,
+        band_name: cleanBand,
+        content_hash: contentHash,
+        forked: Boolean(editingSongId !== null && !inPlaceUpdate),
+    };
+}
+
+export async function revertOrDeleteSong(songId) {
+    if (songId === undefined || songId === null) {
+        return { action: 'none' };
+    }
+    const SQL = await getSqlEngine();
+    const db = await initDatabase();
+    const songRow = queryOneRow(
+        db,
+        `SELECT songs.id, songs.content_hash, songs.name, bands.name AS band_name
+         FROM songs
+         INNER JOIN bands ON songs.band_id = bands.id
+         WHERE songs.id = ? LIMIT 1;`,
+        [songId]
+    );
+    if (!songRow) return { action: 'none' };
+
+    const defaultBytes = await fetchDefaultDbBytes();
+    const builtinDb = new SQL.Database(defaultBytes);
+    let builtinSongId = null;
+    try {
+        builtinSongId = findSongIdInLayerDb(builtinDb, {
+            name: songRow.name,
+            band_name: songRow.band_name,
+        });
+    } finally {
+        builtinDb.close();
+    }
+
+    const stack = await getDatabaseLayerStack();
+    const nextStack = [...stack];
+    let mutated = false;
+
+    for (let i = 0; i < nextStack.length; i++) {
+        const layer = nextStack[i];
+        if (layer.builtin || !layer.enabled || !layer.bytes) continue;
+
+        const ldb = ensureSchemaColumns(new SQL.Database(layer.bytes));
+        try {
+            const overrides = readOverrideHashes(ldb);
+            const matchedId = findSongIdInLayerDb(ldb, {
+                content_hash: songRow.content_hash,
+                name: songRow.name,
+                band_name: songRow.band_name,
+            });
+            if (!matchedId && !(songRow.content_hash && overrides.has(songRow.content_hash))) {
+                continue;
+            }
+
+            ldb.run('BEGIN TRANSACTION;');
+            if (songRow.content_hash) {
+                overrides.delete(songRow.content_hash);
+            }
+
+            if (matchedId) {
+                if (builtinSongId) {
+                    // Reverting to Official: keep custom playlist links intact by restoring Official copy if referenced
+                    const refCount =
+                        queryOneRow(
+                            ldb,
+                            'SELECT COUNT(*) AS c FROM playlists_songs WHERE song_id = ?;',
+                            [matchedId]
+                        )?.c || 0;
+                    if (refCount > 0) {
+                        const tmpBuiltin = new SQL.Database(defaultBytes);
+                        try {
+                            const bSong = queryOneRow(
+                                tmpBuiltin,
+                                `SELECT songs.*, bands.name AS band_name
+                                 FROM songs
+                                 INNER JOIN bands ON songs.band_id = bands.id
+                                 WHERE songs.id = ? LIMIT 1;`,
+                                [builtinSongId]
+                            );
+                            const ftRows = queryAllRows(
+                                tmpBuiltin,
+                                `SELECT bands.name
+                                 FROM songs_ft_bands
+                                 INNER JOIN bands ON songs_ft_bands.ft_band_id = bands.id
+                                 WHERE songs_ft_bands.song_id = ?;`,
+                                [builtinSongId]
+                            );
+                            if (bSong) {
+                                upsertSongFieldsIntoDb(
+                                    ldb,
+                                    {
+                                        ...bSong,
+                                        featuring_names: ftRows.map((r) => r.name),
+                                    },
+                                    matchedId
+                                );
+                            }
+                        } finally {
+                            tmpBuiltin.close();
+                        }
+                    } else {
+                        ldb.run('DELETE FROM songs_ft_bands WHERE song_id = ?;', [matchedId]);
+                        ldb.run('DELETE FROM songs WHERE id = ?;', [matchedId]);
+                    }
+                } else {
+                    // Custom-only song: delete cleanly
+                    ldb.run('DELETE FROM playlists_songs WHERE song_id = ?;', [matchedId]);
+                    ldb.run('DELETE FROM songs_ft_bands WHERE song_id = ?;', [matchedId]);
+                    ldb.run('DELETE FROM songs WHERE id = ?;', [matchedId]);
+                }
+                pruneOrphanBandsInDb(ldb);
+            }
+
+            ldb.run('COMMIT;');
+            nextStack[i] = finalizeRwLayerUpdate(layer, ldb, overrides);
+            mutated = true;
+        } catch (err) {
+            try {
+                ldb.run('ROLLBACK;');
+            } catch {}
+            console.error('Failed to revert/delete song:', err);
+        } finally {
+            ldb.close();
+        }
+    }
+
+    if (mutated) {
+        await idbSet(IDB_KEY_STACK, nextStack);
+        const rebuilt = await rebuildMergedDatabase(nextStack);
+        if (builtinSongId) {
+            const restoredId = findSongIdInLayerDb(rebuilt, {
+                name: songRow.name,
+                band_name: songRow.band_name,
+            });
+            return { action: 'reverted', songId: restoredId };
+        }
+        return { action: 'deleted', songId: null };
+    }
+
+    return { action: 'none' };
+}
+
+/**
+ * Exports a single song (plus its bands and override_hashes tag) into a tiny,
+ * self-contained `.db` file ready to share via Telegram / Android Share Sheet.
+ */
+export async function exportSongToDb(songId) {
+    const SQL = await getSqlEngine();
+    const srcDb = await initDatabase();
+
+    const s = queryOneRow(
+        srcDb,
+        `SELECT songs.*, bands.name AS primary_band_name
+         FROM songs
+         INNER JOIN bands ON songs.band_id = bands.id
+         WHERE songs.id = ? LIMIT 1;`,
+        [songId]
+    );
+    if (!s) {
+        throw new Error('Song not found.');
+    }
+
+    const outDb = new SQL.Database();
+    try {
+        outDb.run(SCHEMA_SQL);
+        outDb.run('BEGIN TRANSACTION;');
+        copySongRowIntoLayerDb(srcDb, outDb, s.id);
+
+        outDb.run(INDEX_SQL);
+        outDb.run(UPDATE_BANDS_HAS_CHORDS_SQL);
+        populateDatabaseMeta(outDb, {
+            layerId: `song-${normalizeSearchText(`${s.primary_band_name}-${s.name}`).replace(/\s+/g, '-') || 'export'}`,
+            packName: `${s.primary_band_name} - ${s.name}`,
+            packType: 'song_patch',
+            overrideHashes: s.content_hash ? [s.content_hash] : [],
+        });
+        outDb.run('COMMIT;');
+
+        return {
+            bytes: outDb.export(),
+            songName: s.name,
+            bandName: s.primary_band_name,
+        };
+    } finally {
+        outDb.close();
+    }
+}
+
 // --- Public RW Playlist Mutations ---
 
 export async function createUserPlaylist(rawName) {
@@ -655,7 +1267,6 @@ export async function deleteUserPlaylist(rawName) {
                 layerDb.run('DELETE FROM playlists_songs WHERE playlist_id = ?;', [plRow.id]);
                 layerDb.run('DELETE FROM playlists WHERE id = ?;', [plRow.id]);
                 layerDb.run('COMMIT;');
-                // Songs and bands remain untouched in this layer!
                 nextStack[idx] = finalizeRwLayerUpdate(layerEntry, layerDb);
             }
         } catch (err) {
@@ -963,11 +1574,6 @@ export async function reorderUserPlaylistSongs(rawPlaylistName, orderedSongIds =
     return true;
 }
 
-/**
- * Exports a single playlist (and all songs/bands it references, in exact order)
- * into a self-contained standard `.db` Uint8Array that can be re-imported directly
- * via the app's standard `.db` pack loader.
- */
 export async function exportPlaylistToDb(playlistId) {
     const SQL = await getSqlEngine();
     const srcDb = await initDatabase();
@@ -983,13 +1589,18 @@ export async function exportPlaylistToDb(playlistId) {
 
     const songs = queryAllRows(
         srcDb,
-        `SELECT songs.id
+        `SELECT songs.id, songs.content_hash
          FROM playlists_songs
          INNER JOIN songs ON playlists_songs.song_id = songs.id
          WHERE playlists_songs.playlist_id = ?
          ORDER BY playlists_songs.id ASC;`,
         [plRow.id]
     );
+
+    const liveOverrides = readOverrideHashes(srcDb);
+    const exportedOverrides = songs
+        .map((s) => s.content_hash)
+        .filter((h) => h && liveOverrides.has(h));
 
     const outDb = new SQL.Database();
     try {
@@ -1018,6 +1629,7 @@ export async function exportPlaylistToDb(playlistId) {
             layerId: `playlist-${normalizeSearchText(plRow.name).replace(/\s+/g, '-') || 'export'}`,
             packName: plRow.name,
             packType: isEditablePlaylistName(plRow.name) ? 'user_custom' : 'playlist_export',
+            overrideHashes: exportedOverrides,
         });
         outDb.run('COMMIT;');
 

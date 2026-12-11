@@ -1,9 +1,9 @@
 /**
  * @file src/screens/SongScreen.jsx
- * @version 3.6.0
+ * @version 3.7.0
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Music, Sliders, Square } from 'lucide-react';
+import { ArrowLeft, Music, Pencil, Sliders, Square } from 'lucide-react';
 import executeQuery from '../shared/database';
 import { AppContext } from '../shared/AppContext';
 import useHorizontalSwipe from '../shared/useHorizontalSwipe';
@@ -42,7 +42,7 @@ import {
     triggerPatternStepOnChord,
 } from '../shared/songChordPlayer';
 
-export const __version__ = '3.6.0';
+export const __version__ = '3.7.0';
 
 export default function SongScreen({ routeParams, onNavigate, onReplace, onBack }) {
     const {
@@ -64,6 +64,8 @@ export default function SongScreen({ routeParams, onNavigate, onReplace, onBack 
         chordInstrument = 'guitar',
         setChordInstrument,
         defaultFontSize = 14,
+        editMode = false,
+        dbRevision = 0,
     } = useContext(AppContext);
 
     const themePalettes = getSyntaxPalette(colorTheme);
@@ -242,7 +244,7 @@ export default function SongScreen({ routeParams, onNavigate, onReplace, onBack 
         return () => {
             isMounted = false;
         };
-    }, [selectedSongId, initialLang]);
+    }, [selectedSongId, initialLang, dbRevision]);
 
     const songCapo = Number(songData?.capo || 0);
     const visualOffset = useMemo(() => {
@@ -496,6 +498,15 @@ export default function SongScreen({ routeParams, onNavigate, onReplace, onBack 
             }
             setChordPlayActive(true);
         }
+    };
+
+    const handleOpenSongEditor = () => {
+        setSongModalVisible(false);
+        setChordPlayActive(false);
+        onNavigate({
+            screen: 'SongEditor',
+            params: { songId: selectedSongId },
+        });
     };
 
     const deducedKeyDisplay = useMemo(() => {
@@ -785,6 +796,21 @@ export default function SongScreen({ routeParams, onNavigate, onReplace, onBack 
                         targetDurationSeconds={songData?.duration}
                     />
 
+                    {editMode && songData && (
+                        <button
+                            type="button"
+                            className="icon-btn"
+                            title="Edit Song"
+                            onClick={handleOpenSongEditor}
+                            style={{
+                                color: 'var(--accent-color)',
+                                background: 'rgba(var(--accent-rgb, 37, 99, 235), 0.14)',
+                                borderRadius: 8,
+                            }}>
+                            <Pencil size={18} />
+                        </button>
+                    )}
+
                     <button className="btn-primary" onClick={() => setSongModalVisible(true)}>
                         Info
                     </button>
@@ -895,6 +921,7 @@ export default function SongScreen({ routeParams, onNavigate, onReplace, onBack 
                 vocalTransposition={transposition}
                 songUseFlats={songUseFlats}
                 fontSize={fontSize}
+                onEditSong={handleOpenSongEditor}
                 onNavigate={onNavigate}
                 onClose={() => setSongModalVisible(false)}
             />

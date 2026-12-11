@@ -1,10 +1,10 @@
 /**
  * @file src/shared/dbMerger.js
- * @version 1.15.0
+ * @version 1.16.0
  */
 import { hasCrawlerSongAndChords } from './crawlerTransposer.js';
 
-export const __version__ = '1.15.0';
+export const __version__ = '1.16.0';
 
 export const DB_SCHEMA_VERSION = '5';
 
@@ -41,11 +41,6 @@ export function tokenizeSearchQuery(queryStr) {
 
 const NOTE_BASE_PC = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
 
-/**
- * Parses a musical key (e.g. `G`, `Em`, `G#m`, `Ab`, `F#maj`) into its
- * major-equivalent pitch class (0..11) so enharmonics and relative major/minor
- * share the same key-signature index.
- */
 function parseKeyToMajorPitchClass(rawVal) {
     const str = String(rawVal || '').trim();
     const match = str.match(/^([a-g])([#b]?)(m|min|minor|maj|major)?$/i);
@@ -57,7 +52,7 @@ function parseKeyToMajorPitchClass(rawVal) {
 
     const qual = (match[3] || '').toLowerCase();
     if (qual === 'm' || qual === 'min' || qual === 'minor') {
-        pc += 3; // Relative major is +3 semitones
+        pc += 3;
     }
 
     return ((pc % 12) + 12) % 12;
@@ -147,12 +142,6 @@ function buildNumericFilterSql(columnSql, rawVal, parseNum, negated) {
     return null;
 }
 
-/**
- * Tokenizes a raw search string supporting Google-dork syntax:
- * - optional space after colon (`key: G` -> `key:G`)
- * - quoted phrases (`lyrics:"small room"`, `"hotel room"`)
- * - leading `-` negation (`-capo`, `-key:G`, `-remix`)
- */
 function parseSearchDorkTokens(rawQuery) {
     const prepped = String(rawQuery || '')
         .trim()
@@ -167,10 +156,6 @@ function parseSearchDorkTokens(rawQuery) {
     return tokens;
 }
 
-/**
- * Builds a parameterized SQL condition and params array for multi-token accent- &
- * apostrophe-free search with Google-dork operators when querying `songs.search_norm`.
- */
 export function buildMultiTokenSearchClause(
     rawQuery,
     normColumn = 'songs.search_norm',
@@ -217,7 +202,6 @@ export function buildMultiTokenSearchClause(
         const body = negated ? rawTok.slice(1) : rawTok;
         const bodyLower = body.toLowerCase();
 
-        // Bare song flag dorks (no colon): capo, drop, tuning
         if (isSongsSearch && !body.includes(':')) {
             if (bodyLower === 'capo') {
                 clauses.push(
@@ -241,13 +225,11 @@ export function buildMultiTokenSearchClause(
             }
         }
 
-        // Key:Value song dorks
         const colonIdx = body.indexOf(':');
         if (isSongsSearch && colonIdx > 0) {
             const key = body.slice(0, colonIdx).toLowerCase();
             const rawVal = body.slice(colonIdx + 1).replace(/^"|"$/g, '').trim();
 
-            // Ignore incomplete dork while user is still typing (e.g. "key:")
             if (!rawVal) {
                 continue;
             }
@@ -398,7 +380,6 @@ export function buildMultiTokenSearchClause(
             }
         }
 
-        // Default plain-text token
         pushTextClause(body, negated, false);
     }
 
@@ -527,12 +508,28 @@ export function wildcardToRegExp(pattern) {
     return new RegExp(`^${escaped}$`, 'i');
 }
 
-/**
- * Build-time helper (`npm run db:build`): re-indexes `playlists` and `playlists_songs`
- * so default "Original" order puts priority official playlists first ("Small Hotel Room",
- * then "cancionesdejuan") followed by remaining playlists alphabetically, and sorts songs
- * within each playlist alphabetically by band name then song name.
- */
+export function readOverrideHashes(db) {
+    const result = new Set();
+    if (!db) return result;
+    try {
+        const rows = queryObjects(
+            db,
+            "SELECT value FROM meta WHERE key = 'override_hashes' LIMIT 1;"
+        );
+        if (rows.length > 0 && rows[0].value) {
+            const parsed = JSON.parse(rows[0].value);
+            if (Array.isArray(parsed)) {
+                for (const h of parsed) {
+                    if (typeof h === 'string' && h.trim()) {
+                        result.add(h.trim());
+                    }
+                }
+            }
+        }
+    } catch {}
+    return result;
+}
+
 export function sortPlaylistsAndSongsAlphabetically(db) {
     const playlists = queryObjects(db, 'SELECT id, name, search_norm FROM playlists;');
     if (playlists.length === 0) {
@@ -620,6 +617,7 @@ export function populateDatabaseMeta(
         gitCommit = null,
         generatedAt = new Date().toISOString(),
         packType = null,
+        overrideHashes = null,
     } = {}
 ) {
     const songCount = queryObjects(db, 'SELECT COUNT(*) AS c FROM songs;')[0]?.c || 0;
@@ -648,6 +646,18 @@ export function populateDatabaseMeta(
 
     for (const [k, v] of entries) {
         db.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?);', [k, String(v)]);
+    }
+
+    if (overrideHashes !== null) {
+        const arr = Array.from(new Set(overrideHashes)).filter(Boolean);
+        if (arr.length > 0) {
+            db.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?);', [
+                'override_hashes',
+                JSON.stringify(arr),
+            ]);
+        } else {
+            db.run("DELETE FROM meta WHERE key = 'override_hashes';");
+        }
     }
 }
 
@@ -718,7 +728,9 @@ export function mergeDatabasesInPriorityOrder(
     const bandNameToId = new Map();
     const playlistNameToId = new Map();
     const songKeyToNewSongId = new Map();
+    const songKeyIsOverride = new Map();
     const contentHashToNewSongId = new Map();
+    const mergedOverrideHashes = new Set();
     const seenPlaylistSongs = new Set();
     const collectedRules = [];
     const seenRules = new Set();
@@ -768,6 +780,8 @@ export function mergeDatabasesInPriorityOrder(
     outDb.run('BEGIN TRANSACTION;');
 
     for (const srcDb of sourceDbs) {
+        const srcOverrideHashes = readOverrideHashes(srcDb);
+
         if (applyRules) {
             try {
                 const rules = queryObjects(
@@ -824,21 +838,13 @@ export function mergeDatabasesInPriorityOrder(
         for (const s of srcSongs) {
             const bandName = srcBandIdToName.get(s.band_id) || 'Unknown';
             const dedupeKey = `${normalizeTextKey(bandName)}::${normalizeTextKey(s.name)}`;
-            const existingSongId =
-                (s.content_hash && contentHashToNewSongId.get(s.content_hash)) ||
-                songKeyToNewSongId.get(dedupeKey);
-
-            if (existingSongId) {
-                srcSongIdToNewSongId.set(s.id, existingSongId);
-                continue;
-            }
-
-            const newBandId = getOrCreateBandId(bandName);
+            const isSrcOverride = Boolean(
+                s.content_hash && srcOverrideHashes.has(s.content_hash)
+            );
             const ftNames = songIdToFtBandNames.get(s.id) || [];
             const songSearchNorm = normalizeSearchText(
                 `${bandName} ${ftNames.join(' ')} ${s.name} ${s.album || ''}`
             );
-
             const originId = s.origin_id ?? 0;
             const hasChords =
                 s.has_chords !== undefined && s.has_chords !== null
@@ -848,6 +854,81 @@ export function mergeDatabasesInPriorityOrder(
                           ? 1
                           : 0
                       : 1;
+
+            const existingByHash = s.content_hash
+                ? contentHashToNewSongId.get(s.content_hash)
+                : null;
+            if (existingByHash) {
+                srcSongIdToNewSongId.set(s.id, existingByHash);
+                if (isSrcOverride) {
+                    songKeyIsOverride.set(dedupeKey, true);
+                    mergedOverrideHashes.add(s.content_hash);
+                }
+                continue;
+            }
+
+            const existingByKey = songKeyToNewSongId.get(dedupeKey);
+            if (existingByKey) {
+                if (isSrcOverride && !songKeyIsOverride.get(dedupeKey)) {
+                    const newBandId = getOrCreateBandId(bandName);
+                    outDb.run(
+                        `UPDATE songs SET
+                            content_hash = ?, name = ?, band_id = ?, origin_id = ?, has_chords = ?,
+                            search_norm = ?, album = ?, author = ?, bpm = ?, capo = ?, duration = ?,
+                            falsetto = ?, highest = ?, init_note = ?, isrc = ?, key = ?, lang = ?,
+                            license = ?, musicians = ?, spotify = ?, time_signature = ?, track = ?,
+                            tuning = ?, url = ?, writer = ?, youtube = ?, contents = ?
+                         WHERE id = ?;`,
+                        [
+                            s.content_hash ?? null,
+                            s.name,
+                            newBandId,
+                            originId,
+                            hasChords,
+                            songSearchNorm,
+                            s.album ?? null,
+                            s.author ?? null,
+                            s.bpm ?? null,
+                            s.capo ?? null,
+                            s.duration ?? null,
+                            s.falsetto ?? null,
+                            s.highest ?? null,
+                            s.init_note ?? null,
+                            s.isrc ?? null,
+                            s.key ?? null,
+                            s.lang ?? null,
+                            s.license ?? null,
+                            s.musicians ?? null,
+                            s.spotify ?? null,
+                            s.time_signature ?? null,
+                            s.track ?? null,
+                            s.tuning ?? null,
+                            s.url ?? null,
+                            s.writer ?? null,
+                            s.youtube ?? null,
+                            s.contents ?? '',
+                            existingByKey,
+                        ]
+                    );
+                    outDb.run('DELETE FROM songs_ft_bands WHERE song_id = ?;', [
+                        existingByKey,
+                    ]);
+                    for (const ftName of ftNames) {
+                        const newFtBandId = getOrCreateBandId(ftName);
+                        outDb.run(
+                            'INSERT INTO songs_ft_bands (song_id, ft_band_id) VALUES (?, ?);',
+                            [existingByKey, newFtBandId]
+                        );
+                    }
+                    contentHashToNewSongId.set(s.content_hash, existingByKey);
+                    songKeyIsOverride.set(dedupeKey, true);
+                    mergedOverrideHashes.add(s.content_hash);
+                }
+                srcSongIdToNewSongId.set(s.id, existingByKey);
+                continue;
+            }
+
+            const newBandId = getOrCreateBandId(bandName);
 
             outDb.run(
                 `INSERT INTO songs (
@@ -887,6 +968,10 @@ export function mergeDatabasesInPriorityOrder(
             );
             const newSongId = queryObjects(outDb, 'SELECT last_insert_rowid() AS id;')[0].id;
             songKeyToNewSongId.set(dedupeKey, newSongId);
+            if (isSrcOverride) {
+                songKeyIsOverride.set(dedupeKey, true);
+                mergedOverrideHashes.add(s.content_hash);
+            }
             if (s.content_hash) {
                 contentHashToNewSongId.set(s.content_hash, newSongId);
             }
@@ -901,7 +986,6 @@ export function mergeDatabasesInPriorityOrder(
             }
         }
 
-        // Preserve exact playlist song ordering from each source DB
         const srcPlRels = queryObjects(
             srcDb,
             'SELECT playlist_id, song_id FROM playlists_songs ORDER BY id ASC;'
@@ -940,7 +1024,11 @@ export function mergeDatabasesInPriorityOrder(
 
     outDb.run(INDEX_SQL);
     outDb.run(UPDATE_BANDS_HAS_CHORDS_SQL);
-    populateDatabaseMeta(outDb, { layerId: mergedId, packName: mergedId });
+    populateDatabaseMeta(outDb, {
+        layerId: mergedId,
+        packName: mergedId,
+        overrideHashes: [...mergedOverrideHashes],
+    });
     outDb.run('COMMIT;');
 
     return outDb;

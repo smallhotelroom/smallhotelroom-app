@@ -1,7 +1,7 @@
 /**
  * @file src/components/SongInfoModal.jsx
- * @version 1.6.0
- * Modal displaying song metadata, minimalist header with theme-aware Add-to-Playlist & Share buttons
+ * @version 1.7.0
+ * Modal displaying song metadata, minimalist header with theme-aware Edit Song, Add-to-Playlist & Share buttons
  * (sharing canonical app deep links with `/song/<hash>` and optional `?lang=...`
  * via native Android Share Sheet on Capacitor or Web Share / clipboard on web),
  * inline user-playlist picker & quick-create, Spotify / YouTube streaming links (via react-icons/fa),
@@ -11,7 +11,7 @@
 import React, { useContext, useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
-import { Check, ListPlus, Plus, Share2, X } from 'lucide-react';
+import { Check, ListPlus, Pencil, Plus, Share2, X } from 'lucide-react';
 import { FaSpotify, FaYoutube } from 'react-icons/fa';
 import { AppContext } from '../shared/AppContext';
 import executeQuery, {
@@ -26,7 +26,7 @@ import { formatDurationSeconds } from '../shared/songSchema.js';
 import { MetronomeIcon } from '../screens/HomeScreen';
 import { setMetronomeBpm, setMetronomePlaying } from '../shared/audioEngine';
 
-export const __version__ = '1.6.0';
+export const __version__ = '1.7.0';
 
 const DEFAULT_APP_SHARE_ORIGIN = 'https://app.smallhotelroom.com';
 
@@ -117,6 +117,7 @@ export default function SongInfoModal({
     vocalTransposition = 0,
     songUseFlats = false,
     fontSize = 14,
+    onEditSong,
     onNavigate,
     onClose,
 }) {
@@ -279,7 +280,7 @@ export default function SongInfoModal({
             style={{ zIndex: 30000 }}
             onClick={onClose}>
             <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-                {/* Minimalist Header: Song Title + Add to Playlist, Share & Close */}
+                {/* Minimalist Header: Song Title + Edit Song, Add to Playlist, Share & Close */}
                 <div
                     style={{
                         display: 'flex',
@@ -302,6 +303,20 @@ export default function SongInfoModal({
                         {songData.name}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        {onEditSong && (
+                            <button
+                                type="button"
+                                className="icon-btn"
+                                title="Edit Song"
+                                aria-label="Edit Song"
+                                onClick={onEditSong}
+                                style={{
+                                    padding: 4,
+                                    color: 'var(--accent-color)',
+                                }}>
+                                <Pencil size={18} />
+                            </button>
+                        )}
                         <button
                             type="button"
                             className="icon-btn"

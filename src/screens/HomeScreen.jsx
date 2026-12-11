@@ -1,10 +1,10 @@
 /**
  * @file src/screens/HomeScreen.jsx
- * @version 3.15.0
+ * @version 3.16.0
  * Canonical SHR HomeScreen layout:
  * 1) Header: Left { Menu (3 bars -> Settings), SHR } | Right { Metronome, Tuner, DarkMode, Search, MoreVertical (3 dots) }
  * 2) Top Tab Bar: PLAYLISTS (long-press -> Reorder / + New Playlist...) | BANDS | SONGS + far-right global List/Grid toggle
- * 3) Infinite scroll list/grid + Persistent per-mode pinch-to-zoom + Horizontal swipe between tabs + Edit Mode (create/delete/reorder playlists) + Contextual 3-dots Sort & Edit Modal + Pixel-perfect scroll restoration
+ * 3) Infinite scroll list/grid + Persistent per-mode pinch-to-zoom + Horizontal swipe between tabs + Edit Mode (create/delete/reorder playlists & create new songs) + Contextual 3-dots Sort & Edit Modal + Pixel-perfect scroll restoration
  * 4) Shared SearchBar with Google-dork filter chips on the Songs tab (lyrics searched via `lyrics:`)
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
@@ -45,7 +45,7 @@ import {
     subscribeMetronomeState,
 } from '../shared/audioEngine';
 
-export const __version__ = '3.15.0';
+export const __version__ = '3.16.0';
 
 const PAGE_SIZE = 80;
 const TAB_ORDER = ['Playlists', 'Bands', 'Songs'];
@@ -220,6 +220,11 @@ export default function HomeScreen({ onNavigate }) {
         setNewPlaylistName('');
         setNewPlaylistError('');
         setNewPlaylistModalVisible(true);
+    };
+
+    const openNewSongEditor = () => {
+        setHomeModalVisible(false);
+        onNavigate({ screen: 'SongEditor', params: {} });
     };
 
     const handleCreatePlaylist = async (e) => {
@@ -842,6 +847,21 @@ export default function HomeScreen({ onNavigate }) {
                                 <Plus size={14} /> New Playlist...
                             </button>
                         )}
+                        {currentTab === 'Songs' && (
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    padding: '5px 10px',
+                                    fontSize: '0.8rem',
+                                }}
+                                onClick={openNewSongEditor}>
+                                <Plus size={14} /> New Song...
+                            </button>
+                        )}
                         <button
                             type="button"
                             className="btn-primary"
@@ -1011,6 +1031,25 @@ export default function HomeScreen({ onNavigate }) {
                                     }}
                                     onClick={openNewPlaylistModal}>
                                     <Plus size={16} /> New Playlist...
+                                </button>
+                            </div>
+                        )}
+
+                        {currentTab === 'Songs' && (
+                            <div style={{ marginBottom: 14 }}>
+                                <button
+                                    type="button"
+                                    className="btn-primary"
+                                    style={{
+                                        width: '100%',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 6,
+                                        padding: '10px 14px',
+                                    }}
+                                    onClick={openNewSongEditor}>
+                                    <Plus size={16} /> New Song...
                                 </button>
                             </div>
                         )}

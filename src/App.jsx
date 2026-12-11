@@ -1,6 +1,6 @@
 /**
  * @file src/App.jsx
- * @version 2.8.1
+ * @version 2.9.0
  */
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
@@ -11,11 +11,12 @@ import HomeScreen from './screens/HomeScreen';
 import PlaylistScreen from './screens/PlaylistScreen';
 import BandScreen from './screens/BandScreen';
 import SongScreen from './screens/SongScreen';
+import SongEditorScreen from './screens/SongEditorScreen';
 import SettingsScreen from './screens/SettingsScreen';
 import TunerScreen from './screens/TunerScreen';
 import MetronomeScreen from './screens/MetronomeScreen';
 
-export const __version__ = '2.8.1';
+export const __version__ = '2.9.0';
 
 const SCREEN_TO_PATH = {
     Home: '/',
@@ -151,7 +152,6 @@ function AppShell() {
         }
     }, []);
 
-    // Browser Back / Forward support for showcase and song routes
     useEffect(() => {
         if (typeof window === 'undefined' || Capacitor.isNativePlatform()) {
             return;
@@ -175,7 +175,6 @@ function AppShell() {
         return () => window.removeEventListener('popstate', handlePopState);
     }, [openIncomingUrl]);
 
-    // Web deep-link support: `/song/<content_hash|id>` (with optional `?lang=<lang>`)
     useEffect(() => {
         if (typeof window === 'undefined' || Capacitor.isNativePlatform()) {
             return;
@@ -185,7 +184,6 @@ function AppShell() {
         }
     }, [openIncomingUrl]);
 
-    // Native Android App Links support (cold start + warm start)
     useEffect(() => {
         if (!Capacitor.isNativePlatform()) {
             return;
@@ -266,6 +264,13 @@ function AppShell() {
                     onBack={goBack}
                 />
             )}
+            {currentRoute.screen === 'SongEditor' && (
+                <SongEditorScreen
+                    routeParams={currentRoute.params}
+                    onReplace={replaceRoute}
+                    onBack={goBack}
+                />
+            )}
             {currentRoute.screen === 'Settings' && <SettingsScreen onBack={goBack} />}
             {currentRoute.screen === 'Tuner' && (
                 <TunerScreen onReplace={replaceRoute} onBack={goBack} />
@@ -274,7 +279,6 @@ function AppShell() {
                 <MetronomeScreen onReplace={replaceRoute} onBack={goBack} />
             )}
 
-            {/* Opaque Bottom System Bar spacer for all screens except SongScreen (which uses its own bottom gradient) */}
             {topSpaceEnabled && !isSongScreen && (
                 <div
                     className="portrait-only-bottom-bar"
