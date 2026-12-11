@@ -1,6 +1,6 @@
 /**
  * @file src/App.jsx
- * @version 2.10.0
+ * @version 2.10.1
  */
 import React, { Suspense, lazy, useCallback, useContext, useEffect, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
@@ -8,16 +8,16 @@ import { Capacitor } from '@capacitor/core';
 import { AppContext, AppProvider } from './shared/AppContext';
 import executeQuery from './shared/database';
 import HomeScreen from './screens/HomeScreen';
+import PlaylistScreen from './screens/PlaylistScreen';
+import BandScreen from './screens/BandScreen';
+import SongScreen from './screens/SongScreen';
 
-const PlaylistScreen = lazy(() => import('./screens/PlaylistScreen'));
-const BandScreen = lazy(() => import('./screens/BandScreen'));
-const SongScreen = lazy(() => import('./screens/SongScreen'));
 const SongEditorScreen = lazy(() => import('./screens/SongEditorScreen'));
 const SettingsScreen = lazy(() => import('./screens/SettingsScreen'));
 const TunerScreen = lazy(() => import('./screens/TunerScreen'));
 const MetronomeScreen = lazy(() => import('./screens/MetronomeScreen'));
 
-export const __version__ = '2.10.0';
+export const __version__ = '2.10.1';
 
 const SCREEN_TO_PATH = {
     Home: '/',
@@ -241,6 +241,30 @@ function AppShell() {
     return (
         <div className="app-shell">
             {currentRoute.screen === 'Home' && <HomeScreen onNavigate={navigate} />}
+            {currentRoute.screen === 'Playlist' && (
+                <PlaylistScreen
+                    routeParams={currentRoute.params}
+                    onNavigate={navigate}
+                    onReplace={replaceRoute}
+                    onBack={goBack}
+                />
+            )}
+            {currentRoute.screen === 'Band' && (
+                <BandScreen
+                    routeParams={currentRoute.params}
+                    onNavigate={navigate}
+                    onReplace={replaceRoute}
+                    onBack={goBack}
+                />
+            )}
+            {isSongScreen && (
+                <SongScreen
+                    routeParams={currentRoute.params}
+                    onNavigate={navigate}
+                    onReplace={replaceRoute}
+                    onBack={goBack}
+                />
+            )}
             <Suspense
                 fallback={
                     <div
@@ -250,30 +274,6 @@ function AppShell() {
                         }}
                     />
                 }>
-                {currentRoute.screen === 'Playlist' && (
-                    <PlaylistScreen
-                        routeParams={currentRoute.params}
-                        onNavigate={navigate}
-                        onReplace={replaceRoute}
-                        onBack={goBack}
-                    />
-                )}
-                {currentRoute.screen === 'Band' && (
-                    <BandScreen
-                        routeParams={currentRoute.params}
-                        onNavigate={navigate}
-                        onReplace={replaceRoute}
-                        onBack={goBack}
-                    />
-                )}
-                {isSongScreen && (
-                    <SongScreen
-                        routeParams={currentRoute.params}
-                        onNavigate={navigate}
-                        onReplace={replaceRoute}
-                        onBack={goBack}
-                    />
-                )}
                 {currentRoute.screen === 'SongEditor' && (
                     <SongEditorScreen
                         routeParams={currentRoute.params}
