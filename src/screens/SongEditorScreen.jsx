@@ -1,8 +1,8 @@
 /**
  * @file src/screens/SongEditorScreen.jsx
- * @version 1.1.0
+ * @version 1.2.0
  * Hybrid Song Creator & Editor with theme-aware syntax highlighting, live non-blocking SHR linter,
- * single-space chord detector & one-tap Auto-Fix, mobile quick-insert bar,
+ * single-space chord detector & one-tap Auto-Fix, mobile quick-insert bar, unsaved-changes guard,
  * Live Sheet Preview, `.db` Telegram patch export, `.md` export, and Revert/Delete.
  */
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -47,12 +47,17 @@ import SongMetadataForm from '../components/songEditor/SongMetadataForm';
 import EditorToolbarAndLinter from '../components/songEditor/EditorToolbarAndLinter';
 import HighlightedLyricsEditor from '../components/songEditor/HighlightedLyricsEditor';
 
-export const __version__ = '1.1.0';
+export const __version__ = '1.2.0';
 
 const LYRICS_PLACEHOLDER =
     '(G  D  Em  C)\nWrite lyrics with inline chords like (G)this...\nUse double spaces between chords: (Am  F  C  G)\n\n## Chords\nEm7: 022030';
 
-export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }) {
+export default function SongEditorScreen({
+    routeParams = {},
+    onReplace,
+    onBack,
+    registerBackHandler,
+}) {
     const editingSongId =
         routeParams.songId !== undefined && routeParams.songId !== null
             ? routeParams.songId
@@ -66,11 +71,19 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
         bumpDbRevision,
     } = useContext(AppContext);
 
-    const [form, setForm] = useState(() => ({
-        ...EMPTY_META_FORM,
-        band_name: routeParams.defaultBandName || '',
-    }));
+    const initialForm = useMemo(
+        () => ({
+            ...EMPTY_META_FORM,
+            band_name: routeParams.defaultBandName || '',
+        }),
+        [routeParams.defaultBandName]
+    );
+
+    const [form, setForm] = useState(initialForm);
     const [contents, setContents] = useState('');
+    const [baselineSnapshot, setBaselineSnapshot] = useState(() =>
+        JSON.stringify({ form: initialForm, contents: '' })
+    );
     const [existingBands, setExistingBands] = useState([]);
     const [editStatus, setEditStatus] = useState({
         existsInBuiltin: false,
@@ -80,11 +93,17 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
     const [mode, setMode] = useState('edit'); // 'edit' | 'preview'
     const [moreMetaOpen, setMoreMetaOpen] = useState(false);
     const [lintExpanded, setLintExpanded] = useState(false);
+    const [discardModalVisible, setDiscardModalVisible] = useState(false);
     const [saving, setSaving] = useState(false);
     const [exporting, setExporting] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
 
     const textareaRef = useRef(null);
+
+    const isDirty = useMemo(
+        () => JSON.stringify({ form, contents }) !== baselineSnapshot,
+        [form, contents, baselineSnapshot]
+    );
 
     useEffect(() => {
         let isMounted = true;
@@ -126,7 +145,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                     bandRes.rows.length > 0 ? bandRes.rows.item(0).name : '';
                 const ftStr = ftRes.rows._array.map((r) => r.name).join('; ');
 
-                setForm({
+                const loadedForm = {
                     name: s.name || '',
                     band_name: bandName,
                     key: s.key || '',
@@ -152,8 +171,14 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                     url: s.url || '',
                     license: s.license || '',
                     isrc: s.isrc || '',
-                });
-                setContents(s.contents || '');
+                };
+                const loadedContents = s.contents || '';
+
+                setForm(loadedForm);
+                setContents(loadedContents);
+                setBaselineSnapshot(
+                    JSON.stringify({ form: loadedForm, contents: loadedContents })
+                );
                 setEditStatus(status);
             } catch (err) {
                 console.error('Failed to load song for editor:', err);
@@ -165,6 +190,46 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
             isMounted = false;
         };
     }, [editingSongId, isNewSong]);
+
+    const openDiscardPrompt = useCallback(() => {
+        if (typeof document !== 'undefined' && document.activeElement?.blur) {
+            document.activeElement.blur();
+        }
+        setDiscardModalVisible(true);
+    }, []);
+
+    const handleRequestBack = useCallback(() => {
+        if (isDirty) {
+            openDiscardPrompt();
+            return;
+        }
+        onBack();
+    }, [isDirty, openDiscardPrompt, onBack]);
+
+    useEffect(() => {
+        if (!registerBackHandler) return;
+        return registerBackHandler(() => {
+            if (discardModalVisible) {
+                setDiscardModalVisible(false);
+                return true;
+            }
+            if (isDirty) {
+                openDiscardPrompt();
+                return true;
+            }
+            return false;
+        });
+    }, [registerBackHandler, discardModalVisible, isDirty, openDiscardPrompt]);
+
+    useEffect(() => {
+        if (!isDirty || typeof window === 'undefined') return;
+        const handleBeforeUnload = (e) => {
+            e.preventDefault();
+            e.returnValue = '';
+        };
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    }, [isDirty]);
 
     const updateField = useCallback((field, value) => {
         setForm((prev) => ({ ...prev, [field]: value }));
@@ -440,7 +505,10 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
         <>
             <header className="app-header">
                 <div className="header-left">
-                    <button className="icon-btn" onClick={onBack} title="Cancel">
+                    <button
+                        className="icon-btn"
+                        onClick={handleRequestBack}
+                        title="Cancel">
                         <ArrowLeft size={22} />
                     </button>
                     <h1 className="header-title">
@@ -637,6 +705,66 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                             )}
                     </div>
                 </main>
+            )}
+
+            {discardModalVisible && (
+                <div
+                    className="modal-backdrop"
+                    onClick={() => setDiscardModalVisible(false)}>
+                    <div
+                        className="modal-card"
+                        onClick={(e) => e.stopPropagation()}>
+                        <div
+                            style={{
+                                fontWeight: 700,
+                                marginBottom: 12,
+                                paddingBottom: 10,
+                                borderBottom: '1px solid var(--border-color)',
+                            }}>
+                            Discard changes?
+                        </div>
+                        <div
+                            style={{
+                                fontSize: '0.9rem',
+                                color: 'var(--text-secondary)',
+                                lineHeight: 1.45,
+                                marginBottom: 18,
+                            }}>
+                            You have unsaved changes to this song. Leave without saving?
+                        </div>
+                        <div
+                            style={{
+                                display: 'flex',
+                                justifyContent: 'flex-end',
+                                gap: 8,
+                            }}>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{
+                                    background: 'var(--bg-primary)',
+                                    color: 'var(--text-primary)',
+                                    border: '1px solid var(--border-color)',
+                                }}
+                                onClick={() => setDiscardModalVisible(false)}>
+                                Keep Editing
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{
+                                    background: '#dc2626',
+                                    color: '#ffffff',
+                                }}
+                                onClick={() => {
+                                    setDiscardModalVisible(false);
+                                    onBack();
+                                }}>
+                                Discard
+                            </button>
+                        </div>
+                    </div>
+                </div>
             )}
         </>
     );

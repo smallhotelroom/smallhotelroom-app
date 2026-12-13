@@ -1,8 +1,8 @@
 /**
  * @file src/App.jsx
- * @version 2.10.1
+ * @version 2.11.0
  */
-import React, { Suspense, lazy, useCallback, useContext, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { AppContext, AppProvider } from './shared/AppContext';
@@ -17,7 +17,7 @@ const SettingsScreen = lazy(() => import('./screens/SettingsScreen'));
 const TunerScreen = lazy(() => import('./screens/TunerScreen'));
 const MetronomeScreen = lazy(() => import('./screens/MetronomeScreen'));
 
-export const __version__ = '2.10.1';
+export const __version__ = '2.11.0';
 
 const SCREEN_TO_PATH = {
     Home: '/',
@@ -82,6 +82,16 @@ function originIdToLabel(originId) {
 function AppShell() {
     const { topSpaceEnabled } = useContext(AppContext);
     const [navStack, setNavStack] = useState(getInitialNavStack);
+    const backHandlerRef = useRef(null);
+
+    const registerBackHandler = useCallback((handler) => {
+        backHandlerRef.current = handler;
+        return () => {
+            if (backHandlerRef.current === handler) {
+                backHandlerRef.current = null;
+            }
+        };
+    }, []);
 
     const navigate = ({ screen, params = {} }) => {
         setNavStack((prev) => [...prev, { screen, params }]);
@@ -217,6 +227,9 @@ function AppShell() {
     useEffect(() => {
         let listenerHandle = null;
         CapApp.addListener('backButton', () => {
+            if (backHandlerRef.current && backHandlerRef.current() === true) {
+                return;
+            }
             setNavStack((prev) => {
                 if (prev.length > 1) {
                     return prev.slice(0, -1);
@@ -279,6 +292,7 @@ function AppShell() {
                         routeParams={currentRoute.params}
                         onReplace={replaceRoute}
                         onBack={goBack}
+                        registerBackHandler={registerBackHandler}
                     />
                 )}
                 {currentRoute.screen === 'Settings' && <SettingsScreen onBack={goBack} />}
