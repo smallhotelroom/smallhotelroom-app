@@ -1,7 +1,7 @@
 /**
  * @file src/components/songEditor/EditorToolbarAndLinter.jsx
- * @version 1.0.0
- * Mobile quick-insert bar, one-tap double-space Auto-Fix, and collapsible live linter hints.
+ * @version 1.1.0
+ * Sticky mobile quick-insert bar, one-tap double-space Auto-Fix, and collapsible live linter hints.
  */
 import React from 'react';
 import {
@@ -11,7 +11,7 @@ import {
     Sparkles,
 } from 'lucide-react';
 
-export const __version__ = '1.0.0';
+export const __version__ = '1.1.0';
 
 const quickBtnStyle = {
     padding: '5px 9px',
@@ -36,14 +36,23 @@ export default function EditorToolbarAndLinter({
 }) {
     return (
         <>
-            {/* Quick-Insert Bar for Mobile & Double-Space Helper */}
+            {/* Sticky Quick-Insert Bar for Mobile & Double-Space Helper */}
             <div
                 style={{
+                    position: 'sticky',
+                    top: 0,
+                    zIndex: 10,
                     display: 'flex',
                     alignItems: 'center',
                     gap: 6,
                     overflowX: 'auto',
-                    paddingBottom: 8,
+                    background: 'var(--bg-primary)',
+                    marginLeft: -14,
+                    marginRight: -14,
+                    marginBottom: 8,
+                    padding: '8px 14px',
+                    borderTop: '1px solid var(--border-color)',
+                    borderBottom: '1px solid var(--border-color)',
                 }}>
                 <button
                     type="button"
