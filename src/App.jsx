@@ -1,8 +1,17 @@
 /**
  * @file src/App.jsx
- * @version 2.11.0
+ * @version 2.12.0
  */
-import React, { Suspense, lazy, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+    Suspense,
+    lazy,
+    startTransition,
+    useCallback,
+    useContext,
+    useEffect,
+    useRef,
+    useState,
+} from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { AppContext, AppProvider } from './shared/AppContext';
@@ -17,7 +26,7 @@ const SettingsScreen = lazy(() => import('./screens/SettingsScreen'));
 const TunerScreen = lazy(() => import('./screens/TunerScreen'));
 const MetronomeScreen = lazy(() => import('./screens/MetronomeScreen'));
 
-export const __version__ = '2.11.0';
+export const __version__ = '2.12.0';
 
 const SCREEN_TO_PATH = {
     Home: '/',
@@ -94,25 +103,31 @@ function AppShell() {
     }, []);
 
     const navigate = ({ screen, params = {} }) => {
-        setNavStack((prev) => [...prev, { screen, params }]);
+        startTransition(() => {
+            setNavStack((prev) => [...prev, { screen, params }]);
+        });
         syncBrowserUrl(screen);
     };
 
     const replaceRoute = ({ screen, params = {} }) => {
-        setNavStack((prev) => {
-            if (prev.length === 0) return [{ screen, params }];
-            return [...prev.slice(0, -1), { screen, params }];
+        startTransition(() => {
+            setNavStack((prev) => {
+                if (prev.length === 0) return [{ screen, params }];
+                return [...prev.slice(0, -1), { screen, params }];
+            });
         });
         syncBrowserUrl(screen, { replace: true });
     };
 
     const goBack = () => {
-        setNavStack((prev) => {
-            if (prev.length <= 1) return prev;
-            const next = prev.slice(0, -1);
-            const topScreen = next[next.length - 1].screen;
-            syncBrowserUrl(topScreen);
-            return next;
+        startTransition(() => {
+            setNavStack((prev) => {
+                if (prev.length <= 1) return prev;
+                const next = prev.slice(0, -1);
+                const topScreen = next[next.length - 1].screen;
+                syncBrowserUrl(topScreen);
+                return next;
+            });
         });
     };
 
@@ -136,27 +151,31 @@ function AppShell() {
                 }
                 if (res.rows.length > 0) {
                     const row = res.rows.item(0);
-                    setNavStack([
-                        { screen: 'Home', params: {} },
-                        {
-                            screen: 'Song',
-                            params: {
-                                selectedSongId: row.id,
-                                originStr: originIdToLabel(row.origin_id),
-                                initialLang: langParam || null,
+                    startTransition(() => {
+                        setNavStack([
+                            { screen: 'Home', params: {} },
+                            {
+                                screen: 'Song',
+                                params: {
+                                    selectedSongId: row.id,
+                                    originStr: originIdToLabel(row.origin_id),
+                                    initialLang: langParam || null,
+                                },
                             },
-                        },
-                    ]);
+                        ]);
+                    });
                 }
                 return;
             }
 
             const screen = PATH_TO_SCREEN[normalizePath(parsed.pathname)];
             if (screen) {
-                setNavStack([
-                    { screen: 'Home', params: {} },
-                    { screen, params: {} },
-                ]);
+                startTransition(() => {
+                    setNavStack([
+                        { screen: 'Home', params: {} },
+                        { screen, params: {} },
+                    ]);
+                });
             }
         } catch (err) {
             console.error('Failed to handle incoming app URL:', err);
@@ -173,14 +192,16 @@ function AppShell() {
                 return;
             }
             const screen = PATH_TO_SCREEN[normalizePath(window.location.pathname)];
-            if (screen) {
-                setNavStack([
-                    { screen: 'Home', params: {} },
-                    { screen, params: {} },
-                ]);
-            } else {
-                setNavStack([{ screen: 'Home', params: {} }]);
-            }
+            startTransition(() => {
+                if (screen) {
+                    setNavStack([
+                        { screen: 'Home', params: {} },
+                        { screen, params: {} },
+                    ]);
+                } else {
+                    setNavStack([{ screen: 'Home', params: {} }]);
+                }
+            });
         };
         window.addEventListener('popstate', handlePopState);
         return () => window.removeEventListener('popstate', handlePopState);
@@ -230,12 +251,14 @@ function AppShell() {
             if (backHandlerRef.current && backHandlerRef.current() === true) {
                 return;
             }
-            setNavStack((prev) => {
-                if (prev.length > 1) {
-                    return prev.slice(0, -1);
-                }
-                CapApp.exitApp();
-                return prev;
+            startTransition(() => {
+                setNavStack((prev) => {
+                    if (prev.length > 1) {
+                        return prev.slice(0, -1);
+                    }
+                    CapApp.exitApp();
+                    return prev;
+                });
             });
         }).then((handle) => {
             listenerHandle = handle;
