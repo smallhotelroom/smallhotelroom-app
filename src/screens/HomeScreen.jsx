@@ -1,6 +1,6 @@
 /**
  * @file src/screens/HomeScreen.jsx
- * @version 3.16.0
+ * @version 3.16.1
  * Canonical SHR HomeScreen layout:
  * 1) Header: Left { Menu (3 bars -> Settings), SHR } | Right { Metronome, Tuner, DarkMode, Search, MoreVertical (3 dots) }
  * 2) Top Tab Bar: PLAYLISTS (long-press -> Reorder / + New Playlist...) | BANDS | SONGS + far-right global List/Grid toggle
@@ -45,7 +45,7 @@ import {
     subscribeMetronomeState,
 } from '../shared/audioEngine';
 
-export const __version__ = '3.16.0';
+export const __version__ = '3.16.1';
 
 const PAGE_SIZE = 80;
 const TAB_ORDER = ['Playlists', 'Bands', 'Songs'];
@@ -643,6 +643,7 @@ export default function HomeScreen({ onNavigate }) {
                     value={homeSearchStr}
                     onChange={setHomeSearchStr}
                     onClear={() => setHomeSearchStr('')}
+                    onClose={() => setHomeSearchVisible(false)}
                     showDorksHelp={currentTab === 'Songs'}
                 />
             )}

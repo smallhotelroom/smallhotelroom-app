@@ -1,13 +1,13 @@
 /**
  * @file src/components/SearchBar.jsx
- * @version 1.2.1
+ * @version 1.3.0
  * Shared accent-insensitive multi-token search bar with 120ms input debounce
  * and optional `?` search-dork helper bar with tappable filter chips.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { HelpCircle, X } from 'lucide-react';
 
-export const __version__ = '1.2.1';
+export const __version__ = '1.3.0';
 
 const DORK_CHIPS = [
     { insert: 'key:', label: 'key:G' },
@@ -27,6 +27,7 @@ export default function SearchBar({
     value,
     onChange,
     onClear,
+    onClose,
     placeholder = 'Search...',
     showDorksHelp = false,
 }) {
@@ -54,6 +55,13 @@ export default function SearchBar({
     }, [localValue, value, onChange]);
 
     const handleClear = () => {
+        if (localValue === '') {
+            if (onClose) {
+                setHelpOpen(false);
+                onClose();
+            }
+            return;
+        }
         setLocalValue('');
         if (onClear) {
             onClear();
@@ -74,6 +82,8 @@ export default function SearchBar({
             inputRef.current.focus();
         }
     };
+
+    const isEmpty = localValue === '';
 
     return (
         <div style={{ flexShrink: 0 }}>
@@ -104,8 +114,8 @@ export default function SearchBar({
                 <button
                     type="button"
                     className="icon-btn"
-                    title="Clear search"
-                    aria-label="Clear search"
+                    title={isEmpty && onClose ? 'Close search' : 'Clear search'}
+                    aria-label={isEmpty && onClose ? 'Close search' : 'Clear search'}
                     onClick={handleClear}>
                     <X size={18} />
                 </button>

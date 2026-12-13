@@ -1,6 +1,6 @@
 /**
  * @file src/screens/BandScreen.jsx
- * @version 2.11.0
+ * @version 2.11.1
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -25,7 +25,7 @@ import {
 import usePinchZoom from '../shared/usePinchZoom';
 import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 
-export const __version__ = '2.11.0';
+export const __version__ = '2.11.1';
 
 const bandScrollCache = new Map();
 
@@ -269,6 +269,7 @@ export default function BandScreen({ routeParams, onNavigate, onReplace, onBack 
                     value={bandSearchStr}
                     onChange={setBandSearchStr}
                     onClear={() => setBandSearchStr('')}
+                    onClose={() => setBandSearchVisible(false)}
                     showDorksHelp={true}
                 />
             )}

@@ -1,6 +1,6 @@
 /**
  * @file src/screens/PlaylistScreen.jsx
- * @version 2.14.0
+ * @version 2.14.1
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -44,7 +44,7 @@ import {
 import usePinchZoom from '../shared/usePinchZoom';
 import useHorizontalSwipe from '../shared/useHorizontalSwipe';
 
-export const __version__ = '2.14.0';
+export const __version__ = '2.14.1';
 
 const GRID_PAGE_SIZE = 80;
 const ADD_SONGS_LIMIT = 100;
@@ -529,6 +529,7 @@ export default function PlaylistScreen({ routeParams, onNavigate, onReplace, onB
                     value={playlistSearchStr}
                     onChange={setPlaylistSearchStr}
                     onClear={() => setPlaylistSearchStr('')}
+                    onClose={() => setPlaylistSearchVisible(false)}
                     showDorksHelp={true}
                 />
             )}
