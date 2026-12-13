@@ -1,23 +1,19 @@
 /**
  * @file src/screens/SongEditorScreen.jsx
- * @version 1.0.0
- * Hybrid Song Creator & Editor with live non-blocking SHR linter,
+ * @version 1.1.0
+ * Hybrid Song Creator & Editor with theme-aware syntax highlighting, live non-blocking SHR linter,
  * single-space chord detector & one-tap Auto-Fix, mobile quick-insert bar,
  * Live Sheet Preview, `.db` Telegram patch export, `.md` export, and Revert/Delete.
  */
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    AlertTriangle,
     ArrowLeft,
-    ChevronDown,
-    ChevronUp,
     Download,
     Eye,
     FileText,
     Pencil,
     RotateCcw,
     Save,
-    Sparkles,
     Trash2,
 } from 'lucide-react';
 import { AppContext } from '../shared/AppContext';
@@ -32,208 +28,29 @@ import {
     saveOrShareBinaryFile,
 } from '../shared/fileExport';
 import {
-    DIRECTIVE_PAREN_REGEX,
     formatDurationSeconds,
     getSyntaxPalette,
     parseDurationSeconds,
     parseInstrumentTuning,
     validateMarkdownSections,
 } from '../shared/songSchema.js';
-import {
-    isValidParenChordGroup,
-    parseChordToken,
-} from '../shared/chordTransposer';
 import { parseSongSections } from '../shared/songSections';
 import { deduceShrSongUseFlats } from '../shared/crawlerTransposer';
+import {
+    EMPTY_META_FORM,
+    autoFixDoubleSpaceChords,
+    buildSongMarkdownFile,
+    findSingleSpaceChordIssues,
+} from '../shared/songEditorUtils';
 import { buildSongSheetElements } from '../components/songSheetRenderer';
+import SongMetadataForm from '../components/songEditor/SongMetadataForm';
+import EditorToolbarAndLinter from '../components/songEditor/EditorToolbarAndLinter';
+import HighlightedLyricsEditor from '../components/songEditor/HighlightedLyricsEditor';
 
-export const __version__ = '1.0.0';
+export const __version__ = '1.1.0';
 
-const CHORD_MODIFIER_WORDS = new Set([
-    '_',
-    '!',
-    '..',
-    '...',
-    'arp',
-    'riff',
-    'notes',
-    'palm',
-    'mute',
-]);
-
-/**
- * Checks whether a parenthetical group looks like chords separated by single spaces
- * (e.g. `(G D Em C)`) and returns the double-spaced fix (`G  D  Em  C`), or `null`.
- */
-function suggestDoubleSpaceChordFix(inner) {
-    if (!inner || !inner.includes(' ')) return null;
-    if (DIRECTIVE_PAREN_REGEX.test(inner)) return null;
-    if (isValidParenChordGroup(inner)) return null;
-
-    const trimmed = inner.trim();
-    if (!trimmed) return null;
-
-    const tokens = trimmed.split(/\s+/);
-    if (tokens.length < 2) return null;
-
-    let chordCount = 0;
-    for (const tok of tokens) {
-        const cleanTok = tok.replace(/:$/, '');
-        if (parseChordToken(cleanTok) !== null) {
-            chordCount++;
-        } else if (!CHORD_MODIFIER_WORDS.has(tok.toLowerCase())) {
-            return null;
-        }
-    }
-    if (chordCount === 0) return null;
-
-    // Keep "palm mute" together as a single space, double-space everything else
-    const fixedParts = [];
-    for (let i = 0; i < tokens.length; i++) {
-        if (
-            tokens[i].toLowerCase() === 'palm' &&
-            tokens[i + 1]?.toLowerCase() === 'mute'
-        ) {
-            fixedParts.push('palm mute');
-            i++;
-        } else {
-            fixedParts.push(tokens[i]);
-        }
-    }
-    const candidate = fixedParts.join('  ');
-    return isValidParenChordGroup(candidate) ? candidate : null;
-}
-
-function findSingleSpaceChordIssues(contents) {
-    const issues = [];
-    const lines = String(contents || '').replace(/\r\n/g, '\n').split('\n');
-    let inMainSection = true;
-
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (line.startsWith('##')) {
-            inMainSection = false;
-            continue;
-        }
-        if (!inMainSection) continue;
-
-        const re = /\(([^()]+)\)/g;
-        let match;
-        while ((match = re.exec(line)) !== null) {
-            const fixed = suggestDoubleSpaceChordFix(match[1]);
-            if (fixed) {
-                issues.push({
-                    line: i + 1,
-                    found: `(${match[1]})`,
-                    suggested: `(${fixed})`,
-                });
-            }
-        }
-    }
-    return issues;
-}
-
-function autoFixDoubleSpaceChords(contents) {
-    const lines = String(contents || '').replace(/\r\n/g, '\n').split('\n');
-    let inMainSection = true;
-    return lines
-        .map((line) => {
-            if (line.startsWith('##')) {
-                inMainSection = false;
-                return line;
-            }
-            if (!inMainSection) return line;
-            return line.replace(/\(([^()]+)\)/g, (full, inner) => {
-                const fixed = suggestDoubleSpaceChordFix(inner);
-                return fixed ? `(${fixed})` : full;
-            });
-        })
-        .join('\n');
-}
-
-function formatYamlScalar(val) {
-    const str = String(val);
-    if (/[:#[\]{}&*!|>'"%@`]|^\s|\s$/.test(str)) {
-        return JSON.stringify(str);
-    }
-    return str;
-}
-
-function buildSongMarkdownFile(form, durationSeconds) {
-    const fm = {};
-    if (form.album.trim()) fm.album = form.album.trim();
-    if (form.author.trim()) fm.author = form.author.trim();
-    if (form.bpm.trim() && !Number.isNaN(Number(form.bpm))) {
-        fm.bpm = Number(form.bpm);
-    }
-    const capoNum =
-        form.capo.trim() !== '' && !Number.isNaN(Number(form.capo))
-            ? Number(form.capo)
-            : 0;
-    if (capoNum > 0) fm.capo = capoNum;
-    if (capoNum < 0) fm.drop = -capoNum;
-    if (durationSeconds) {
-        const formattedDur = formatDurationSeconds(durationSeconds);
-        if (formattedDur) fm.duration = formattedDur;
-    }
-    if (form.falsetto.trim()) fm.falsetto = form.falsetto.trim();
-    if (form.featuring.trim()) fm.featuring = form.featuring.trim();
-    if (form.highest.trim()) fm.highest = form.highest.trim();
-    if (form.init_note.trim()) fm.initNote = form.init_note.trim();
-    if (form.isrc.trim()) fm.isrc = form.isrc.trim();
-    if (form.key.trim()) fm.key = form.key.trim();
-    if (form.lang.trim()) fm.lang = form.lang.trim();
-    if (form.license.trim()) fm.license = form.license.trim();
-    if (form.spotify.trim()) fm.spotify = form.spotify.trim();
-    if (form.time_signature.trim()) fm.time_signature = form.time_signature.trim();
-    if (form.track.trim() && !Number.isNaN(Number(form.track))) {
-        fm.track = Number(form.track);
-    }
-    if (form.tuning.trim()) fm.tuning = form.tuning.trim();
-    if (form.url.trim()) fm.url = form.url.trim();
-    if (form.writer.trim() && form.writer.trim() !== form.author.trim()) {
-        fm.writer = form.writer.trim();
-    }
-    if (form.youtube.trim()) fm.youtube = form.youtube.trim();
-
-    const sortedKeys = Object.keys(fm).sort();
-    const cleanedBody = String(form.contents || '')
-        .replace(/\r\n/g, '\n')
-        .replace(/[\s\n]+$/, '');
-
-    if (sortedKeys.length === 0) {
-        return `${cleanedBody}\n`;
-    }
-
-    const yamlLines = sortedKeys.map((k) => `${k}: ${formatYamlScalar(fm[k])}`);
-    return `---\n${yamlLines.join('\n')}\n---\n\n${cleanedBody}\n`;
-}
-
-const EMPTY_FORM = {
-    name: '',
-    band_name: '',
-    key: '',
-    capo: '',
-    bpm: '',
-    tuning: '',
-    album: '',
-    track: '',
-    duration: '',
-    time_signature: '',
-    lang: '',
-    author: '',
-    writer: '',
-    featuring: '',
-    init_note: '',
-    highest: '',
-    falsetto: '',
-    spotify: '',
-    youtube: '',
-    url: '',
-    license: '',
-    isrc: '',
-    contents: '',
-};
+const LYRICS_PLACEHOLDER =
+    '(G  D  Em  C)\nWrite lyrics with inline chords like (G)this...\nUse double spaces between chords: (Am  F  C  G)\n\n## Chords\nEm7: 022030';
 
 export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }) {
     const editingSongId =
@@ -250,9 +67,10 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
     } = useContext(AppContext);
 
     const [form, setForm] = useState(() => ({
-        ...EMPTY_FORM,
+        ...EMPTY_META_FORM,
         band_name: routeParams.defaultBandName || '',
     }));
+    const [contents, setContents] = useState('');
     const [existingBands, setExistingBands] = useState([]);
     const [editStatus, setEditStatus] = useState({
         existsInBuiltin: false,
@@ -334,8 +152,8 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                     url: s.url || '',
                     license: s.license || '',
                     isrc: s.isrc || '',
-                    contents: s.contents || '',
                 });
+                setContents(s.contents || '');
                 setEditStatus(status);
             } catch (err) {
                 console.error('Failed to load song for editor:', err);
@@ -348,10 +166,19 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
         };
     }, [editingSongId, isNewSong]);
 
-    const updateField = (field, value) => {
+    const updateField = useCallback((field, value) => {
         setForm((prev) => ({ ...prev, [field]: value }));
-        if (errorMsg) setErrorMsg('');
-    };
+        setErrorMsg((prev) => (prev ? '' : prev));
+    }, []);
+
+    const updateContents = useCallback((nextVal) => {
+        setContents(nextVal);
+        setErrorMsg((prev) => (prev ? '' : prev));
+    }, []);
+
+    const toggleMoreMeta = useCallback(() => {
+        setMoreMetaOpen((prev) => !prev);
+    }, []);
 
     const durationCheck = useMemo(
         () => parseDurationSeconds(form.duration),
@@ -364,8 +191,8 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
     );
 
     const spacingIssues = useMemo(
-        () => findSingleSpaceChordIssues(form.contents),
-        [form.contents]
+        () => findSingleSpaceChordIssues(contents),
+        [contents]
     );
 
     const lintWarnings = useMemo(() => {
@@ -383,7 +210,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
             });
         }
         const secDiags = validateMarkdownSections(
-            form.contents,
+            contents,
             1,
             form.tuning.trim() || null
         );
@@ -391,24 +218,24 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
             list.push({ line: d.line, message: d.message });
         }
         return list;
-    }, [durationCheck, tuningCheck, form.tuning, form.contents, spacingIssues]);
+    }, [durationCheck, tuningCheck, form.tuning, contents, spacingIssues]);
 
     const insertAtCursor = (before, after = '') => {
         const el = textareaRef.current;
         if (!el) {
-            updateField('contents', `${form.contents}${before}${after}`);
+            updateContents(`${contents}${before}${after}`);
             return;
         }
-        const start = el.selectionStart ?? form.contents.length;
-        const end = el.selectionEnd ?? form.contents.length;
-        const selected = form.contents.slice(start, end);
+        const start = el.selectionStart ?? contents.length;
+        const end = el.selectionEnd ?? contents.length;
+        const selected = contents.slice(start, end);
         const nextVal =
-            form.contents.slice(0, start) +
+            contents.slice(0, start) +
             before +
             selected +
             after +
-            form.contents.slice(end);
-        updateField('contents', nextVal);
+            contents.slice(end);
+        updateContents(nextVal);
         requestAnimationFrame(() => {
             el.focus();
             const cursorPos = start + before.length + selected.length;
@@ -417,7 +244,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
     };
 
     const handleAutoFixSpacing = () => {
-        updateField('contents', autoFixDoubleSpaceChords(form.contents));
+        updateContents(autoFixDoubleSpaceChords(contents));
     };
 
     const handleSave = async () => {
@@ -471,7 +298,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                 url: form.url,
                 license: form.license,
                 isrc: form.isrc,
-                contents: form.contents,
+                contents,
             });
 
             bumpDbRevision();
@@ -517,6 +344,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
         try {
             const mdText = buildSongMarkdownFile(
                 form,
+                contents,
                 durationCheck.valid ? durationCheck.seconds : null
             );
             const bytes = new TextEncoder().encode(mdText);
@@ -560,9 +388,10 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
         }
     };
 
-    // Live Preview elements (exact SongScreen renderer)
+    // Active theme palette shared by syntax-highlighted editor & Live Preview
     const themePalettes = getSyntaxPalette(colorTheme);
     const palette = darkMode ? themePalettes.dark : themePalettes.light;
+
     const previewElements = useMemo(() => {
         if (mode !== 'preview') return null;
         const capoNum =
@@ -570,7 +399,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                 ? Number(form.capo)
                 : 0;
         const parsedSections = parseSongSections(
-            form.contents || '',
+            contents || '',
             form.lang || 'Original'
         );
         const songUseFlats = deduceShrSongUseFlats(
@@ -589,7 +418,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                 capo: capoNum,
                 key: form.key || null,
                 tuning: form.tuning || null,
-                contents: form.contents || '',
+                contents: contents || '',
             },
             displayedLyrics: parsedSections.mainContent,
             isTranslationView: false,
@@ -605,39 +434,7 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
             sheetBgColor: darkMode ? '#121212' : '#f3f4f6',
             palette,
         });
-    }, [mode, form, tuningCheck, darkMode, palette]);
-
-    const inputStyle = {
-        width: '100%',
-        padding: '8px 10px',
-        borderRadius: 7,
-        border: '1px solid var(--border-color)',
-        background: 'var(--bg-primary)',
-        color: 'var(--text-primary)',
-        fontSize: '0.9rem',
-        boxSizing: 'border-box',
-    };
-
-    const labelStyle = {
-        display: 'block',
-        fontSize: '0.75rem',
-        fontWeight: 700,
-        color: 'var(--text-secondary)',
-        marginBottom: 4,
-    };
-
-    const quickBtnStyle = {
-        padding: '5px 9px',
-        borderRadius: 6,
-        border: '1px solid var(--border-color)',
-        background: 'var(--bg-surface)',
-        color: 'var(--text-primary)',
-        fontFamily: 'monospace',
-        fontWeight: 700,
-        fontSize: '0.8rem',
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-    };
+    }, [mode, form, contents, tuningCheck, darkMode, palette]);
 
     return (
         <>
@@ -742,395 +539,30 @@ export default function SongEditorScreen({ routeParams = {}, onReplace, onBack }
                         </div>
                     )}
 
-                    {/* Primary Metadata */}
-                    <div
-                        style={{
-                            display: 'grid',
-                            gridTemplateColumns: '1fr 1fr',
-                            gap: 10,
-                            marginBottom: 10,
-                        }}>
-                        <div>
-                            <label style={labelStyle}>Song Title *</label>
-                            <input
-                                type="text"
-                                placeholder="e.g. Small Hotel Room"
-                                value={form.name}
-                                onChange={(e) => updateField('name', e.target.value)}
-                                style={inputStyle}
-                            />
-                        </div>
-                        <div>
-                            <label style={labelStyle}>Band / Artist *</label>
-                            <input
-                                type="text"
-                                list="shr-bands-datalist"
-                                placeholder="e.g. Small Hotel Room"
-                                value={form.band_name}
-                                onChange={(e) => updateField('band_name', e.target.value)}
-                                style={inputStyle}
-                            />
-                            <datalist id="shr-bands-datalist">
-                                {existingBands.map((b) => (
-                                    <option key={b} value={b} />
-                                ))}
-                            </datalist>
-                        </div>
-                    </div>
+                    <SongMetadataForm
+                        form={form}
+                        existingBands={existingBands}
+                        moreMetaOpen={moreMetaOpen}
+                        onToggleMoreMeta={toggleMoreMeta}
+                        onUpdateField={updateField}
+                    />
 
-                    <div
-                        style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(4, 1fr)',
-                            gap: 8,
-                            marginBottom: 10,
-                        }}>
-                        <div>
-                            <label style={labelStyle}>Key</label>
-                            <input
-                                type="text"
-                                placeholder="G / Em"
-                                value={form.key}
-                                onChange={(e) => updateField('key', e.target.value)}
-                                style={inputStyle}
-                            />
-                        </div>
-                        <div>
-                            <label style={labelStyle}>Capo / Drop</label>
-                            <input
-                                type="number"
-                                placeholder="2 or -2"
-                                value={form.capo}
-                                onChange={(e) => updateField('capo', e.target.value)}
-                                style={inputStyle}
-                            />
-                        </div>
-                        <div>
-                            <label style={labelStyle}>BPM</label>
-                            <input
-                                type="number"
-                                placeholder="120"
-                                value={form.bpm}
-                                onChange={(e) => updateField('bpm', e.target.value)}
-                                style={inputStyle}
-                            />
-                        </div>
-                        <div>
-                            <label style={labelStyle}>Tuning</label>
-                            <input
-                                type="text"
-                                placeholder="D A D G B E"
-                                value={form.tuning}
-                                onChange={(e) => updateField('tuning', e.target.value)}
-                                style={inputStyle}
-                            />
-                        </div>
-                    </div>
+                    <EditorToolbarAndLinter
+                        onInsertAtCursor={insertAtCursor}
+                        spacingIssueCount={spacingIssues.length}
+                        onAutoFixSpacing={handleAutoFixSpacing}
+                        lintWarnings={lintWarnings}
+                        lintExpanded={lintExpanded}
+                        onToggleLintExpanded={() => setLintExpanded((prev) => !prev)}
+                    />
 
-                    {/* Collapsible Extra Metadata */}
-                    <button
-                        type="button"
-                        onClick={() => setMoreMetaOpen((prev) => !prev)}
-                        style={{
-                            width: '100%',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            padding: '8px 10px',
-                            marginBottom: moreMetaOpen ? 10 : 12,
-                            borderRadius: 7,
-                            border: '1px solid var(--border-color)',
-                            background: 'var(--bg-surface)',
-                            color: 'var(--text-secondary)',
-                            fontSize: '0.82rem',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                        }}>
-                        <span>More Metadata (Album, Duration, Links, Featuring...)</span>
-                        {moreMetaOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                    </button>
-
-                    {moreMetaOpen && (
-                        <div
-                            style={{
-                                display: 'grid',
-                                gridTemplateColumns: '1fr 1fr',
-                                gap: 10,
-                                padding: 10,
-                                marginBottom: 12,
-                                borderRadius: 8,
-                                border: '1px solid var(--border-color)',
-                                background: 'var(--bg-surface)',
-                            }}>
-                            <div>
-                                <label style={labelStyle}>Album</label>
-                                <input
-                                    type="text"
-                                    value={form.album}
-                                    onChange={(e) => updateField('album', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Duration (M:SS)</label>
-                                <input
-                                    type="text"
-                                    placeholder="3:45"
-                                    value={form.duration}
-                                    onChange={(e) => updateField('duration', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Time Signature</label>
-                                <input
-                                    type="text"
-                                    placeholder="4/4"
-                                    value={form.time_signature}
-                                    onChange={(e) =>
-                                        updateField('time_signature', e.target.value)
-                                    }
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Language</label>
-                                <input
-                                    type="text"
-                                    placeholder="en / es"
-                                    value={form.lang}
-                                    onChange={(e) => updateField('lang', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Author</label>
-                                <input
-                                    type="text"
-                                    value={form.author}
-                                    onChange={(e) => updateField('author', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Writer</label>
-                                <input
-                                    type="text"
-                                    value={form.writer}
-                                    onChange={(e) => updateField('writer', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Featuring (; separated)</label>
-                                <input
-                                    type="text"
-                                    placeholder="Artist A; Artist B"
-                                    value={form.featuring}
-                                    onChange={(e) => updateField('featuring', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Init Note</label>
-                                <input
-                                    type="text"
-                                    placeholder="G4"
-                                    value={form.init_note}
-                                    onChange={(e) => updateField('init_note', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Spotify URL or ID</label>
-                                <input
-                                    type="text"
-                                    value={form.spotify}
-                                    onChange={(e) => updateField('spotify', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>YouTube URL or ID</label>
-                                <input
-                                    type="text"
-                                    value={form.youtube}
-                                    onChange={(e) => updateField('youtube', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>Track #</label>
-                                <input
-                                    type="number"
-                                    value={form.track}
-                                    onChange={(e) => updateField('track', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                            <div>
-                                <label style={labelStyle}>License</label>
-                                <input
-                                    type="text"
-                                    value={form.license}
-                                    onChange={(e) => updateField('license', e.target.value)}
-                                    style={inputStyle}
-                                />
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Quick-Insert Bar for Mobile & Double-Space Helper */}
-                    <div
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            overflowX: 'auto',
-                            paddingBottom: 8,
-                        }}>
-                        <button
-                            type="button"
-                            style={quickBtnStyle}
-                            title="Insert chord block ()"
-                            onClick={() => insertAtCursor('(', ')')}>
-                            ( )
-                        </button>
-                        <button
-                            type="button"
-                            style={quickBtnStyle}
-                            title="Insert double-space chord separator"
-                            onClick={() => insertAtCursor('  ')}>
-                            ␣␣
-                        </button>
-                        <button
-                            type="button"
-                            style={quickBtnStyle}
-                            title="Insert choir / backing vocal []"
-                            onClick={() => insertAtCursor('[', ']')}>
-                            [ ]
-                        </button>
-                        <button
-                            type="button"
-                            style={quickBtnStyle}
-                            title="Insert custom chord fingerings section"
-                            onClick={() => insertAtCursor('\n\n## Chords\n')}>
-                            ## Chords
-                        </button>
-                        <button
-                            type="button"
-                            style={quickBtnStyle}
-                            title="Insert translation or notes section"
-                            onClick={() => insertAtCursor('\n\n## ')}>
-                            ## Section
-                        </button>
-                        {spacingIssues.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={handleAutoFixSpacing}
-                                style={{
-                                    ...quickBtnStyle,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 4,
-                                    background: 'var(--accent-color)',
-                                    color: '#ffffff',
-                                    borderColor: 'var(--accent-color)',
-                                    marginLeft: 'auto',
-                                }}>
-                                <Sparkles size={13} /> Fix Spaces ({spacingIssues.length})
-                            </button>
-                        )}
-                    </div>
-
-                    {/* Non-blocking Live Linter Notice Bar */}
-                    {lintWarnings.length > 0 && (
-                        <div
-                            style={{
-                                marginBottom: 10,
-                                borderRadius: 8,
-                                border: '1px solid #f59e0b',
-                                background: 'rgba(245, 158, 11, 0.1)',
-                                fontSize: '0.8rem',
-                                overflow: 'hidden',
-                            }}>
-                            <button
-                                type="button"
-                                onClick={() => setLintExpanded((prev) => !prev)}
-                                style={{
-                                    width: '100%',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: 8,
-                                    padding: '7px 10px',
-                                    border: 'none',
-                                    background: 'transparent',
-                                    color: 'var(--text-primary)',
-                                    fontWeight: 700,
-                                    fontSize: '0.8rem',
-                                    cursor: 'pointer',
-                                    textAlign: 'left',
-                                }}>
-                                <span
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: 6,
-                                    }}>
-                                    <AlertTriangle size={14} color="#d97706" />
-                                    {lintWarnings.length} linter hint
-                                    {lintWarnings.length === 1 ? '' : 's'} (you can still save)
-                                </span>
-                                {lintExpanded ? (
-                                    <ChevronUp size={14} />
-                                ) : (
-                                    <ChevronDown size={14} />
-                                )}
-                            </button>
-                            {lintExpanded && (
-                                <div
-                                    style={{
-                                        padding: '0 10px 8px 10px',
-                                        display: 'flex',
-                                        flexDirection: 'column',
-                                        gap: 4,
-                                        color: 'var(--text-secondary)',
-                                    }}>
-                                    {lintWarnings.map((w, i) => (
-                                        <div key={i}>
-                                            {w.line ? <strong>L{w.line}: </strong> : null}
-                                            {w.message}
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-                    )}
-
-                    {/* Monospace Lyrics & Chords Editor */}
-                    <textarea
+                    <HighlightedLyricsEditor
                         ref={textareaRef}
-                        value={form.contents}
-                        onChange={(e) => updateField('contents', e.target.value)}
-                        spellCheck={false}
-                        placeholder={
-                            '(G  D  Em  C)\nWrite lyrics with inline chords like (G)this...\nUse double spaces between chords: (Am  F  C  G)\n\n## Chords\nEm7: 022030'
-                        }
-                        style={{
-                            width: '100%',
-                            minHeight: '42vh',
-                            padding: 12,
-                            borderRadius: 8,
-                            border: '1px solid var(--border-color)',
-                            background: 'var(--bg-surface)',
-                            color: 'var(--text-primary)',
-                            fontFamily: 'monospace',
-                            fontSize: `${Math.max(13, defaultFontSize)}px`,
-                            lineHeight: 1.5,
-                            boxSizing: 'border-box',
-                            resize: 'vertical',
-                        }}
+                        value={contents}
+                        onChange={updateContents}
+                        palette={palette}
+                        fontSize={Math.max(13, defaultFontSize)}
+                        placeholder={LYRICS_PLACEHOLDER}
                     />
 
                     {/* Bottom Export & Revert/Delete Actions */}
