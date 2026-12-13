@@ -1,6 +1,6 @@
 /**
  * @file src/screens/SettingsScreen.jsx
- * @version 3.15.0
+ * @version 3.15.1
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -23,13 +23,11 @@ import {
     toggleDatabaseLayer,
 } from '../shared/database';
 import { APP_DEFAULTS, AppContext } from '../shared/AppContext';
+import { FREEZE_CHORDS_STORAGE_KEY } from '../shared/storageKeys';
 import { COLOR_THEMES } from '../shared/songSchema.js';
 import pkg from '../../package.json';
 
-export const __version__ = '3.15.0';
-
-export const FREEZE_CHORDS_STORAGE_KEY = 'shr_freeze_chords';
-export const HIDE_CRAWLER_TABS_STORAGE_KEY = 'shr_hide_crawler_tabs';
+export const __version__ = '3.15.1';
 
 function formatLayerSubtitle(layer, hideCrawlerTabsEnabled) {
     const hasFilteredSongs =

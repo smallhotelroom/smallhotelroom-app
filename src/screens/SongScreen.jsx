@@ -1,13 +1,13 @@
 /**
  * @file src/screens/SongScreen.jsx
- * @version 3.7.0
+ * @version 3.7.1
  */
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Music, Pencil, Sliders, Square } from 'lucide-react';
 import executeQuery from '../shared/database';
 import { AppContext } from '../shared/AppContext';
 import useHorizontalSwipe from '../shared/useHorizontalSwipe';
-import { FREEZE_CHORDS_STORAGE_KEY } from './SettingsScreen';
+import { FREEZE_CHORDS_STORAGE_KEY } from '../shared/storageKeys';
 import { MetronomeIcon } from './HomeScreen';
 import AutoScrollControl from '../components/AutoScrollControl';
 import ChordDiagramPopover from '../components/ChordDiagramPopover';
@@ -42,7 +42,7 @@ import {
     triggerPatternStepOnChord,
 } from '../shared/songChordPlayer';
 
-export const __version__ = '3.7.0';
+export const __version__ = '3.7.1';
 
 export default function SongScreen({ routeParams, onNavigate, onReplace, onBack }) {
     const {

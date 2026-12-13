@@ -1,6 +1,6 @@
 /**
  * @file src/shared/database.js
- * @version 4.1.0
+ * @version 4.1.1
  */
 import * as sqlJsModule from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -15,8 +15,12 @@ import {
     populateDatabaseMeta,
     readOverrideHashes,
 } from './dbMerger';
+import {
+    LEGACY_USER_PLAYLISTS_KEY,
+    PLAYLIST_ORDER_STORAGE_KEY,
+} from './storageKeys';
 
-export const __version__ = '4.1.0';
+export const __version__ = '4.1.1';
 
 const initSqlJs = sqlJsModule.default || sqlJsModule;
 
@@ -28,9 +32,6 @@ const IDB_KEY_ACTIVE_LABEL = 'db_active_label_v1';
 
 export const PERSONAL_LAYER_ID = 'user-my-songbook';
 export const PERSONAL_LAYER_NAME = 'My Songbook';
-
-const LEGACY_USER_PLAYLISTS_KEY = 'shr_user_playlists_v1';
-const PLAYLIST_ORDER_STORAGE_KEY = 'shr_playlist_order_v1';
 
 let sqlPromise = null;
 let dbInstance = null;

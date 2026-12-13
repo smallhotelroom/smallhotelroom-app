@@ -1,6 +1,6 @@
 /**
  * @file src/shared/AppContext.jsx
- * @version 3.8.0
+ * @version 3.8.1
  */
 import React, { createContext, useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
@@ -8,8 +8,26 @@ import { getSavedDbLabel, loadExternalDatabaseBytes } from './database';
 import { parseShrConfigYaml } from './shrConfig';
 import rawConfigYaml from '../../shr-config.yaml?raw';
 import { COLOR_THEMES } from './songSchema.js';
+import {
+    CHORD_DIAGRAMS_STORAGE_KEY,
+    CHORD_INSTRUMENT_STORAGE_KEY,
+    COLOR_THEME_STORAGE_KEY,
+    COMPENSATE_CAPO_STORAGE_KEY,
+    DARK_MODE_STORAGE_KEY,
+    DEFAULT_FONT_SIZE_STORAGE_KEY,
+    FAKE_UKE_STORAGE_KEY,
+    FREEZE_CHORDS_STORAGE_KEY,
+    GRID_SCALE_STORAGE_KEY,
+    HIDE_CRAWLER_TABS_STORAGE_KEY,
+    LIST_SCALE_STORAGE_KEY,
+    LIST_VIEW_MODE_STORAGE_KEY,
+    TOP_SPACE_NATIVE_STORAGE_KEY,
+    TOP_SPACE_WEB_STORAGE_KEY,
+} from './storageKeys';
 
-export const __version__ = '3.8.0';
+export const __version__ = '3.8.1';
+
+export { COLOR_THEME_STORAGE_KEY };
 
 export const SHR_CONFIG = parseShrConfigYaml(rawConfigYaml);
 export const APP_DEFAULTS = SHR_CONFIG.app;
@@ -17,20 +35,8 @@ export const APP_DEFAULTS = SHR_CONFIG.app;
 export const AppContext = createContext(null);
 
 const TOP_SPACE_STORAGE_KEY = Capacitor.isNativePlatform()
-    ? 'shr_top_space_native'
-    : 'shr_top_space_web';
-
-export const COLOR_THEME_STORAGE_KEY = 'shr_color_theme';
-const COMPENSATE_CAPO_STORAGE_KEY = 'shr_compensate_capo';
-const FAKE_UKE_STORAGE_KEY = 'shr_fake_uke';
-const FREEZE_CHORDS_STORAGE_KEY = 'shr_freeze_chords';
-const HIDE_CRAWLER_TABS_STORAGE_KEY = 'shr_hide_crawler_tabs';
-const CHORD_DIAGRAMS_STORAGE_KEY = 'shr_chord_diagrams';
-const CHORD_INSTRUMENT_STORAGE_KEY = 'shr_chord_instrument';
-const DEFAULT_FONT_SIZE_STORAGE_KEY = 'shr_default_font_size';
-const LIST_VIEW_MODE_STORAGE_KEY = 'shr_list_view_mode';
-const LIST_SCALE_STORAGE_KEY = 'shr_list_scale';
-const GRID_SCALE_STORAGE_KEY = 'shr_grid_scale';
+    ? TOP_SPACE_NATIVE_STORAGE_KEY
+    : TOP_SPACE_WEB_STORAGE_KEY;
 
 export const LIST_SCALE_MIN = 0.8;
 export const LIST_SCALE_MAX = 1.7;
@@ -170,7 +176,7 @@ export function AppProvider({ children }) {
     };
 
     const [darkMode, setDarkMode] = useState(() => {
-        const saved = localStorage.getItem('shr_dark_mode');
+        const saved = localStorage.getItem(DARK_MODE_STORAGE_KEY);
         return saved !== null ? saved === 'true' : Boolean(APP_DEFAULTS.default_dark_mode);
     });
 
@@ -300,7 +306,7 @@ export function AppProvider({ children }) {
     }, [fakeUkeEnabled]);
 
     useEffect(() => {
-        localStorage.setItem('shr_dark_mode', String(darkMode));
+        localStorage.setItem(DARK_MODE_STORAGE_KEY, String(darkMode));
         document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light');
         if (
             typeof window !== 'undefined' &&
