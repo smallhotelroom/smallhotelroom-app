@@ -6,13 +6,17 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
@@ -26,10 +30,11 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * @file android/app/src/main/java/com/smallhotelroom/app/MainActivity.java
- * @version 1.6.4
+ * @version 1.7.0
  * Streams incoming ACTION_VIEW ("Open with..."), ACTION_SEND ("Share to..."),
  * AND native Settings file-picker .db files via a 64 KB buffer so 170MB+ databases load effortlessly.
- * Syncs Android status/navigation bar icon contrast with the app's Light/Dark theme.
+ * Syncs Android status/navigation bar icon contrast with the app's Light/Dark theme
+ * and resizes the WebView cleanly above the soft keyboard on Android 15+ edge-to-edge.
  */
 public class MainActivity extends BridgeActivity {
 
@@ -38,6 +43,25 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Shrink root content view above the soft keyboard on Android 15+ edge-to-edge
+        // without altering system bar spacing handled by the WebView CSS.
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
+                Insets imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime());
+                v.setPadding(
+                        v.getPaddingLeft(),
+                        v.getPaddingTop(),
+                        v.getPaddingRight(),
+                        imeInsets.bottom
+                );
+                return new WindowInsetsCompat.Builder(insets)
+                        .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+                        .build();
+            });
+            ViewCompat.requestApplyInsets(contentView);
+        }
 
         // Register native file picker launcher for the Settings screen button
         dbFilePickerLauncher = registerForActivityResult(
