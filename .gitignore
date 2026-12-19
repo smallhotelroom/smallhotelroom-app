@@ -26,7 +26,7 @@ src-tauri/target/
 src-tauri/gen/
 
 # Binary & Generated Assets (generated locally by npm)
-public/songs.db
+public/songs.db.gz
 public/sql-wasm.wasm
 *.sqlite
 *.sqlite3
