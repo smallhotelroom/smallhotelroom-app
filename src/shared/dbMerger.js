@@ -1,10 +1,10 @@
 /**
  * @file src/shared/dbMerger.js
- * @version 1.16.0
+ * @version 1.17.0
  */
 import { hasCrawlerSongAndChords } from './crawlerTransposer.js';
 
-export const __version__ = '1.16.0';
+export const __version__ = '1.17.0';
 
 export const DB_SCHEMA_VERSION = '5';
 
@@ -499,6 +499,12 @@ function queryObjects(db, sql, params = []) {
     return rows;
 }
 
+function execPrepared(stmt, params) {
+    stmt.bind(params);
+    stmt.step();
+    stmt.reset();
+}
+
 function normalizeTextKey(str) {
     return (str || '').trim().toLowerCase();
 }
@@ -598,14 +604,18 @@ export function sortPlaylistsAndSongsAlphabetically(db) {
     });
 
     const seen = new Set();
-    for (const r of mappedRels) {
-        const key = `${r.playlist_id}:${r.song_id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        db.run('INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);', [
-            r.playlist_id,
-            r.song_id,
-        ]);
+    const insertPlSongStmt = db.prepare(
+        'INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);'
+    );
+    try {
+        for (const r of mappedRels) {
+            const key = `${r.playlist_id}:${r.song_id}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            execPrepared(insertPlSongStmt, [r.playlist_id, r.song_id]);
+        }
+    } finally {
+        insertPlSongStmt.free();
     }
 }
 
@@ -735,17 +745,50 @@ export function mergeDatabasesInPriorityOrder(
     const collectedRules = [];
     const seenRules = new Set();
 
+    let nextBandId = 1;
+    let nextPlaylistId = 1;
+    let nextSongId = 1;
+
+    const insertBandStmt = outDb.prepare(
+        'INSERT INTO bands (id, name, has_chords, search_norm) VALUES (?, ?, 1, ?);'
+    );
+    const insertPlaylistStmt = outDb.prepare(
+        'INSERT INTO playlists (id, name, search_norm) VALUES (?, ?, ?);'
+    );
+    const insertPlSongStmt = outDb.prepare(
+        'INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);'
+    );
+    const insertSongStmt = outDb.prepare(
+        `INSERT INTO songs (
+            id, content_hash, name, band_id, origin_id, has_chords, search_norm, album, author, bpm, capo,
+            duration, falsetto, highest, init_note, isrc, key, lang, license, musicians,
+            spotify, time_signature, track, tuning, url, writer, youtube, contents
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+    );
+    const updateSongStmt = outDb.prepare(
+        `UPDATE songs SET
+            content_hash = ?, name = ?, band_id = ?, origin_id = ?, has_chords = ?,
+            search_norm = ?, album = ?, author = ?, bpm = ?, capo = ?, duration = ?,
+            falsetto = ?, highest = ?, init_note = ?, isrc = ?, key = ?, lang = ?,
+            license = ?, musicians = ?, spotify = ?, time_signature = ?, track = ?,
+            tuning = ?, url = ?, writer = ?, youtube = ?, contents = ?
+         WHERE id = ?;`
+    );
+    const deleteFtBandsStmt = outDb.prepare(
+        'DELETE FROM songs_ft_bands WHERE song_id = ?;'
+    );
+    const insertFtBandStmt = outDb.prepare(
+        'INSERT INTO songs_ft_bands (song_id, ft_band_id) VALUES (?, ?);'
+    );
+
     const getOrCreateBandId = (name) => {
         const clean = (name || '').trim();
         const key = normalizeTextKey(clean);
         if (bandNameToId.has(key)) {
             return bandNameToId.get(key);
         }
-        outDb.run('INSERT INTO bands (name, has_chords, search_norm) VALUES (?, 1, ?);', [
-            clean,
-            normalizeSearchText(clean),
-        ]);
-        const newId = queryObjects(outDb, 'SELECT last_insert_rowid() AS id;')[0].id;
+        const newId = nextBandId++;
+        execPrepared(insertBandStmt, [newId, clean, normalizeSearchText(clean)]);
         bandNameToId.set(key, newId);
         return newId;
     };
@@ -756,11 +799,8 @@ export function mergeDatabasesInPriorityOrder(
         if (playlistNameToId.has(key)) {
             return playlistNameToId.get(key);
         }
-        outDb.run('INSERT INTO playlists (name, search_norm) VALUES (?, ?);', [
-            clean,
-            normalizeSearchText(clean),
-        ]);
-        const newId = queryObjects(outDb, 'SELECT last_insert_rowid() AS id;')[0].id;
+        const newId = nextPlaylistId++;
+        execPrepared(insertPlaylistStmt, [newId, clean, normalizeSearchText(clean)]);
         playlistNameToId.set(key, newId);
         return newId;
     };
@@ -771,251 +811,248 @@ export function mergeDatabasesInPriorityOrder(
             return;
         }
         seenPlaylistSongs.add(relKey);
-        outDb.run('INSERT INTO playlists_songs (playlist_id, song_id) VALUES (?, ?);', [
-            playlistId,
-            songId,
-        ]);
+        execPrepared(insertPlSongStmt, [playlistId, songId]);
     };
 
     outDb.run('BEGIN TRANSACTION;');
 
-    for (const srcDb of sourceDbs) {
-        const srcOverrideHashes = readOverrideHashes(srcDb);
+    try {
+        for (const srcDb of sourceDbs) {
+            const srcOverrideHashes = readOverrideHashes(srcDb);
 
-        if (applyRules) {
-            try {
-                const rules = queryObjects(
-                    srcDb,
-                    'SELECT playlist_name, match_pattern FROM playlist_rules;'
-                );
-                for (const r of rules) {
-                    const rk = `${normalizeTextKey(r.playlist_name)}|${r.match_pattern}`;
-                    if (!seenRules.has(rk)) {
-                        seenRules.add(rk);
-                        collectedRules.push(r);
-                        outDb.run(
-                            'INSERT INTO playlist_rules (playlist_name, match_pattern) VALUES (?, ?);',
-                            [r.playlist_name, r.match_pattern]
-                        );
-                    }
-                }
-            } catch {}
-        }
-
-        const srcPlaylists = queryObjects(
-            srcDb,
-            'SELECT id, name FROM playlists ORDER BY id ASC;'
-        );
-        const srcPlaylistIdToName = new Map();
-        for (const pl of srcPlaylists) {
-            srcPlaylistIdToName.set(pl.id, pl.name);
-            getOrCreatePlaylistId(pl.name);
-        }
-
-        const srcBands = queryObjects(srcDb, 'SELECT id, name FROM bands;');
-        const srcBandIdToName = new Map();
-        for (const b of srcBands) {
-            srcBandIdToName.set(b.id, b.name);
-        }
-
-        const srcFtRels = queryObjects(
-            srcDb,
-            'SELECT song_id, ft_band_id FROM songs_ft_bands;'
-        );
-        const songIdToFtBandNames = new Map();
-        for (const rel of srcFtRels) {
-            const ftName = srcBandIdToName.get(rel.ft_band_id);
-            if (!ftName) continue;
-            if (!songIdToFtBandNames.has(rel.song_id)) {
-                songIdToFtBandNames.set(rel.song_id, []);
-            }
-            songIdToFtBandNames.get(rel.song_id).push(ftName);
-        }
-
-        const srcSongs = queryObjects(srcDb, 'SELECT * FROM songs;');
-        const srcSongIdToNewSongId = new Map();
-
-        for (const s of srcSongs) {
-            const bandName = srcBandIdToName.get(s.band_id) || 'Unknown';
-            const dedupeKey = `${normalizeTextKey(bandName)}::${normalizeTextKey(s.name)}`;
-            const isSrcOverride = Boolean(
-                s.content_hash && srcOverrideHashes.has(s.content_hash)
-            );
-            const ftNames = songIdToFtBandNames.get(s.id) || [];
-            const songSearchNorm = normalizeSearchText(
-                `${bandName} ${ftNames.join(' ')} ${s.name} ${s.album || ''}`
-            );
-            const originId = s.origin_id ?? 0;
-            const hasChords =
-                s.has_chords !== undefined && s.has_chords !== null
-                    ? Number(s.has_chords)
-                    : originId > 0
-                      ? hasCrawlerSongAndChords(s.contents ?? '')
-                          ? 1
-                          : 0
-                      : 1;
-
-            const existingByHash = s.content_hash
-                ? contentHashToNewSongId.get(s.content_hash)
-                : null;
-            if (existingByHash) {
-                srcSongIdToNewSongId.set(s.id, existingByHash);
-                if (isSrcOverride) {
-                    songKeyIsOverride.set(dedupeKey, true);
-                    mergedOverrideHashes.add(s.content_hash);
-                }
-                continue;
-            }
-
-            const existingByKey = songKeyToNewSongId.get(dedupeKey);
-            if (existingByKey) {
-                if (isSrcOverride && !songKeyIsOverride.get(dedupeKey)) {
-                    const newBandId = getOrCreateBandId(bandName);
-                    outDb.run(
-                        `UPDATE songs SET
-                            content_hash = ?, name = ?, band_id = ?, origin_id = ?, has_chords = ?,
-                            search_norm = ?, album = ?, author = ?, bpm = ?, capo = ?, duration = ?,
-                            falsetto = ?, highest = ?, init_note = ?, isrc = ?, key = ?, lang = ?,
-                            license = ?, musicians = ?, spotify = ?, time_signature = ?, track = ?,
-                            tuning = ?, url = ?, writer = ?, youtube = ?, contents = ?
-                         WHERE id = ?;`,
-                        [
-                            s.content_hash ?? null,
-                            s.name,
-                            newBandId,
-                            originId,
-                            hasChords,
-                            songSearchNorm,
-                            s.album ?? null,
-                            s.author ?? null,
-                            s.bpm ?? null,
-                            s.capo ?? null,
-                            s.duration ?? null,
-                            s.falsetto ?? null,
-                            s.highest ?? null,
-                            s.init_note ?? null,
-                            s.isrc ?? null,
-                            s.key ?? null,
-                            s.lang ?? null,
-                            s.license ?? null,
-                            s.musicians ?? null,
-                            s.spotify ?? null,
-                            s.time_signature ?? null,
-                            s.track ?? null,
-                            s.tuning ?? null,
-                            s.url ?? null,
-                            s.writer ?? null,
-                            s.youtube ?? null,
-                            s.contents ?? '',
-                            existingByKey,
-                        ]
+            if (applyRules) {
+                try {
+                    const rules = queryObjects(
+                        srcDb,
+                        'SELECT playlist_name, match_pattern FROM playlist_rules;'
                     );
-                    outDb.run('DELETE FROM songs_ft_bands WHERE song_id = ?;', [
-                        existingByKey,
+                    for (const r of rules) {
+                        const rk = `${normalizeTextKey(r.playlist_name)}|${r.match_pattern}`;
+                        if (!seenRules.has(rk)) {
+                            seenRules.add(rk);
+                            collectedRules.push(r);
+                            outDb.run(
+                                'INSERT INTO playlist_rules (playlist_name, match_pattern) VALUES (?, ?);',
+                                [r.playlist_name, r.match_pattern]
+                            );
+                        }
+                    }
+                } catch {}
+            }
+
+            const srcPlaylists = queryObjects(
+                srcDb,
+                'SELECT id, name FROM playlists ORDER BY id ASC;'
+            );
+            const srcPlaylistIdToName = new Map();
+            for (const pl of srcPlaylists) {
+                srcPlaylistIdToName.set(pl.id, pl.name);
+                getOrCreatePlaylistId(pl.name);
+            }
+
+            const srcBands = queryObjects(srcDb, 'SELECT id, name FROM bands;');
+            const srcBandIdToName = new Map();
+            for (const b of srcBands) {
+                srcBandIdToName.set(b.id, b.name);
+            }
+
+            const srcFtRels = queryObjects(
+                srcDb,
+                'SELECT song_id, ft_band_id FROM songs_ft_bands;'
+            );
+            const songIdToFtBandNames = new Map();
+            for (const rel of srcFtRels) {
+                const ftName = srcBandIdToName.get(rel.ft_band_id);
+                if (!ftName) continue;
+                if (!songIdToFtBandNames.has(rel.song_id)) {
+                    songIdToFtBandNames.set(rel.song_id, []);
+                }
+                songIdToFtBandNames.get(rel.song_id).push(ftName);
+            }
+
+            // Stream songs row-by-row to avoid holding a massive JS array of all lyrics in RAM
+            const srcSongIdToNewSongId = new Map();
+            const srcSongsStmt = srcDb.prepare('SELECT * FROM songs;');
+            try {
+                while (srcSongsStmt.step()) {
+                    const s = srcSongsStmt.getAsObject();
+                    const bandName = srcBandIdToName.get(s.band_id) || 'Unknown';
+                    const dedupeKey = `${normalizeTextKey(bandName)}::${normalizeTextKey(s.name)}`;
+                    const isSrcOverride = Boolean(
+                        s.content_hash && srcOverrideHashes.has(s.content_hash)
+                    );
+                    const ftNames = songIdToFtBandNames.get(s.id) || [];
+                    const songSearchNorm =
+                        s.search_norm && String(s.search_norm).trim()
+                            ? s.search_norm
+                            : normalizeSearchText(
+                                  `${bandName} ${ftNames.join(' ')} ${s.name} ${s.album || ''}`
+                              );
+                    const originId = s.origin_id ?? 0;
+                    const hasChords =
+                        s.has_chords !== undefined && s.has_chords !== null
+                            ? Number(s.has_chords)
+                            : originId > 0
+                              ? hasCrawlerSongAndChords(s.contents ?? '')
+                                  ? 1
+                                  : 0
+                              : 1;
+
+                    const existingByHash = s.content_hash
+                        ? contentHashToNewSongId.get(s.content_hash)
+                        : null;
+                    if (existingByHash) {
+                        srcSongIdToNewSongId.set(s.id, existingByHash);
+                        if (isSrcOverride) {
+                            songKeyIsOverride.set(dedupeKey, true);
+                            mergedOverrideHashes.add(s.content_hash);
+                        }
+                        continue;
+                    }
+
+                    const existingByKey = songKeyToNewSongId.get(dedupeKey);
+                    if (existingByKey) {
+                        if (isSrcOverride && !songKeyIsOverride.get(dedupeKey)) {
+                            const newBandId = getOrCreateBandId(bandName);
+                            execPrepared(updateSongStmt, [
+                                s.content_hash ?? null,
+                                s.name,
+                                newBandId,
+                                originId,
+                                hasChords,
+                                songSearchNorm,
+                                s.album ?? null,
+                                s.author ?? null,
+                                s.bpm ?? null,
+                                s.capo ?? null,
+                                s.duration ?? null,
+                                s.falsetto ?? null,
+                                s.highest ?? null,
+                                s.init_note ?? null,
+                                s.isrc ?? null,
+                                s.key ?? null,
+                                s.lang ?? null,
+                                s.license ?? null,
+                                s.musicians ?? null,
+                                s.spotify ?? null,
+                                s.time_signature ?? null,
+                                s.track ?? null,
+                                s.tuning ?? null,
+                                s.url ?? null,
+                                s.writer ?? null,
+                                s.youtube ?? null,
+                                s.contents ?? '',
+                                existingByKey,
+                            ]);
+                            execPrepared(deleteFtBandsStmt, [existingByKey]);
+                            for (const ftName of ftNames) {
+                                const newFtBandId = getOrCreateBandId(ftName);
+                                execPrepared(insertFtBandStmt, [existingByKey, newFtBandId]);
+                            }
+                            contentHashToNewSongId.set(s.content_hash, existingByKey);
+                            songKeyIsOverride.set(dedupeKey, true);
+                            mergedOverrideHashes.add(s.content_hash);
+                        }
+                        srcSongIdToNewSongId.set(s.id, existingByKey);
+                        continue;
+                    }
+
+                    const newBandId = getOrCreateBandId(bandName);
+                    const newSongId = nextSongId++;
+
+                    execPrepared(insertSongStmt, [
+                        newSongId,
+                        s.content_hash ?? null,
+                        s.name,
+                        newBandId,
+                        originId,
+                        hasChords,
+                        songSearchNorm,
+                        s.album ?? null,
+                        s.author ?? null,
+                        s.bpm ?? null,
+                        s.capo ?? null,
+                        s.duration ?? null,
+                        s.falsetto ?? null,
+                        s.highest ?? null,
+                        s.init_note ?? null,
+                        s.isrc ?? null,
+                        s.key ?? null,
+                        s.lang ?? null,
+                        s.license ?? null,
+                        s.musicians ?? null,
+                        s.spotify ?? null,
+                        s.time_signature ?? null,
+                        s.track ?? null,
+                        s.tuning ?? null,
+                        s.url ?? null,
+                        s.writer ?? null,
+                        s.youtube ?? null,
+                        s.contents ?? '',
                     ]);
+
+                    songKeyToNewSongId.set(dedupeKey, newSongId);
+                    if (isSrcOverride) {
+                        songKeyIsOverride.set(dedupeKey, true);
+                        mergedOverrideHashes.add(s.content_hash);
+                    }
+                    if (s.content_hash) {
+                        contentHashToNewSongId.set(s.content_hash, newSongId);
+                    }
+                    srcSongIdToNewSongId.set(s.id, newSongId);
+
                     for (const ftName of ftNames) {
                         const newFtBandId = getOrCreateBandId(ftName);
-                        outDb.run(
-                            'INSERT INTO songs_ft_bands (song_id, ft_band_id) VALUES (?, ?);',
-                            [existingByKey, newFtBandId]
-                        );
+                        execPrepared(insertFtBandStmt, [newSongId, newFtBandId]);
                     }
-                    contentHashToNewSongId.set(s.content_hash, existingByKey);
-                    songKeyIsOverride.set(dedupeKey, true);
-                    mergedOverrideHashes.add(s.content_hash);
                 }
-                srcSongIdToNewSongId.set(s.id, existingByKey);
-                continue;
+            } finally {
+                srcSongsStmt.free();
             }
 
-            const newBandId = getOrCreateBandId(bandName);
-
-            outDb.run(
-                `INSERT INTO songs (
-                    content_hash, name, band_id, origin_id, has_chords, search_norm, album, author, bpm, capo,
-                    duration, falsetto, highest, init_note, isrc, key, lang, license, musicians,
-                    spotify, time_signature, track, tuning, url, writer, youtube, contents
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-                [
-                    s.content_hash ?? null,
-                    s.name,
-                    newBandId,
-                    originId,
-                    hasChords,
-                    songSearchNorm,
-                    s.album ?? null,
-                    s.author ?? null,
-                    s.bpm ?? null,
-                    s.capo ?? null,
-                    s.duration ?? null,
-                    s.falsetto ?? null,
-                    s.highest ?? null,
-                    s.init_note ?? null,
-                    s.isrc ?? null,
-                    s.key ?? null,
-                    s.lang ?? null,
-                    s.license ?? null,
-                    s.musicians ?? null,
-                    s.spotify ?? null,
-                    s.time_signature ?? null,
-                    s.track ?? null,
-                    s.tuning ?? null,
-                    s.url ?? null,
-                    s.writer ?? null,
-                    s.youtube ?? null,
-                    s.contents ?? '',
-                ]
+            const srcPlRelsStmt = srcDb.prepare(
+                'SELECT playlist_id, song_id FROM playlists_songs ORDER BY id ASC;'
             );
-            const newSongId = queryObjects(outDb, 'SELECT last_insert_rowid() AS id;')[0].id;
-            songKeyToNewSongId.set(dedupeKey, newSongId);
-            if (isSrcOverride) {
-                songKeyIsOverride.set(dedupeKey, true);
-                mergedOverrideHashes.add(s.content_hash);
-            }
-            if (s.content_hash) {
-                contentHashToNewSongId.set(s.content_hash, newSongId);
-            }
-            srcSongIdToNewSongId.set(s.id, newSongId);
-
-            for (const ftName of ftNames) {
-                const newFtBandId = getOrCreateBandId(ftName);
-                outDb.run('INSERT INTO songs_ft_bands (song_id, ft_band_id) VALUES (?, ?);', [
-                    newSongId,
-                    newFtBandId,
-                ]);
+            try {
+                while (srcPlRelsStmt.step()) {
+                    const rel = srcPlRelsStmt.getAsObject();
+                    const plName = srcPlaylistIdToName.get(rel.playlist_id);
+                    const newSongId = srcSongIdToNewSongId.get(rel.song_id);
+                    if (!plName || !newSongId) continue;
+                    const targetPlId = getOrCreatePlaylistId(plName);
+                    addSongToPlaylist(targetPlId, newSongId);
+                }
+            } finally {
+                srcPlRelsStmt.free();
             }
         }
 
-        const srcPlRels = queryObjects(
-            srcDb,
-            'SELECT playlist_id, song_id FROM playlists_songs ORDER BY id ASC;'
-        );
-        for (const rel of srcPlRels) {
-            const plName = srcPlaylistIdToName.get(rel.playlist_id);
-            const newSongId = srcSongIdToNewSongId.get(rel.song_id);
-            if (!plName || !newSongId) continue;
-            const targetPlId = getOrCreatePlaylistId(plName);
-            addSongToPlaylist(targetPlId, newSongId);
-        }
-    }
-
-    if (applyRules && collectedRules.length > 0) {
-        const allMergedSongs = queryObjects(
-            outDb,
-            'SELECT songs.id AS id, songs.name AS sname, bands.name AS bname FROM songs JOIN bands ON songs.band_id = bands.id;'
-        );
-        for (const rule of collectedRules) {
-            const regex = wildcardToRegExp(rule.match_pattern);
-            const matchedSongs = allMergedSongs.filter((row) =>
-                regex.test(`${row.bname} - ${row.sname}`)
+        if (applyRules && collectedRules.length > 0) {
+            const allMergedSongs = queryObjects(
+                outDb,
+                'SELECT songs.id AS id, songs.name AS sname, bands.name AS bname FROM songs JOIN bands ON songs.band_id = bands.id;'
             );
-            if (matchedSongs.length > 0) {
-                const plId = getOrCreatePlaylistId(rule.playlist_name);
-                for (const m of matchedSongs) {
-                    addSongToPlaylist(plId, m.id);
+            for (const rule of collectedRules) {
+                const regex = wildcardToRegExp(rule.match_pattern);
+                const matchedSongs = allMergedSongs.filter((row) =>
+                    regex.test(`${row.bname} - ${row.sname}`)
+                );
+                if (matchedSongs.length > 0) {
+                    const plId = getOrCreatePlaylistId(rule.playlist_name);
+                    for (const m of matchedSongs) {
+                        addSongToPlaylist(plId, m.id);
+                    }
                 }
             }
         }
+    } finally {
+        insertBandStmt.free();
+        insertPlaylistStmt.free();
+        insertPlSongStmt.free();
+        insertSongStmt.free();
+        updateSongStmt.free();
+        deleteFtBandsStmt.free();
+        insertFtBandStmt.free();
     }
 
     if (sortAlphabetically) {

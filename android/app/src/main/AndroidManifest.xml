@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- File: android/app/src/main/AndroidManifest.xml | Version: 1.2.1 -->
+<!-- File: android/app/src/main/AndroidManifest.xml | Version: 1.2.2 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
@@ -43,16 +43,20 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/vnd.sqlite3" />
                 <data android:mimeType="application/x-sqlite3" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-gzip" />
                 <data android:mimeType="*/*" />
             </intent-filter>
 
-            <!-- "Share -> Small Hotel Room" from WhatsApp long-press menu -->
+            <!-- "Share -> Small Hotel Room" from WhatsApp / Telegram long-press menu -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/vnd.sqlite3" />
                 <data android:mimeType="application/x-sqlite3" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-gzip" />
                 <data android:mimeType="*/*" />
             </intent-filter>
 

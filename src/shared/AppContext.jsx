@@ -1,8 +1,8 @@
 /**
  * @file src/shared/AppContext.jsx
- * @version 3.8.1
+ * @version 3.9.0
  */
-import React, { createContext, useEffect, useState } from 'react';
+import React, { createContext, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { getSavedDbLabel, loadExternalDatabaseBytes } from './database';
 import { parseShrConfigYaml } from './shrConfig';
@@ -25,7 +25,7 @@ import {
     TOP_SPACE_WEB_STORAGE_KEY,
 } from './storageKeys';
 
-export const __version__ = '3.8.1';
+export const __version__ = '3.9.0';
 
 export { COLOR_THEME_STORAGE_KEY };
 
@@ -239,6 +239,8 @@ export function AppProvider({ children }) {
     const [editMode, setEditMode] = useState(false);
     const [activeDbLabel, setActiveDbLabel] = useState(APP_DEFAULTS.default_db_label);
     const [dbRevision, setDbRevision] = useState(0);
+    const [dbImportStatus, setDbImportStatus] = useState(null);
+    const importBannerTimerRef = useRef(null);
     const bumpDbRevision = () => setDbRevision((r) => r + 1);
 
     useEffect(() => {
@@ -248,10 +250,36 @@ export function AppProvider({ children }) {
     }, []);
 
     useEffect(() => {
+        const scheduleBannerDismiss = (ms) => {
+            if (importBannerTimerRef.current) {
+                clearTimeout(importBannerTimerRef.current);
+            }
+            importBannerTimerRef.current = setTimeout(() => {
+                setDbImportStatus(null);
+                importBannerTimerRef.current = null;
+            }, ms);
+        };
+
         const importIncomingDbPayload = async (payload) => {
             if (!payload) {
                 return;
             }
+            const displayName = String(payload.name || 'shared-pack.db').replace(
+                /\.gz$/i,
+                ''
+            );
+            if (importBannerTimerRef.current) {
+                clearTimeout(importBannerTimerRef.current);
+                importBannerTimerRef.current = null;
+            }
+            setDbImportStatus({
+                type: 'loading',
+                text: `Importing ${displayName}...`,
+            });
+            // Yield a frame so the progress banner paints before WASM merge work starts
+            await new Promise((resolve) => setTimeout(resolve, 40));
+
+            let readFromNativeCache = false;
             try {
                 let bytes = null;
                 if (payload.path) {
@@ -262,6 +290,7 @@ export function AppProvider({ children }) {
                     }
                     const buffer = await response.arrayBuffer();
                     bytes = new Uint8Array(buffer);
+                    readFromNativeCache = true;
                 } else if (payload.base64) {
                     const binaryString = window.atob(payload.base64);
                     const len = binaryString.length;
@@ -271,14 +300,35 @@ export function AppProvider({ children }) {
                     }
                 }
 
+                if (
+                    readFromNativeCache &&
+                    typeof window !== 'undefined' &&
+                    window.ShrNative &&
+                    typeof window.ShrNative.clearImportCache === 'function'
+                ) {
+                    window.ShrNative.clearImportCache();
+                }
+
                 if (bytes) {
-                    await loadExternalDatabaseBytes(bytes, payload.name || 'shared-pack.db');
+                    await loadExternalDatabaseBytes(bytes, displayName);
                     const nextLabel = await getSavedDbLabel();
                     setActiveDbLabel(nextLabel);
                     setDbRevision((r) => r + 1);
+                    setDbImportStatus({
+                        type: 'success',
+                        text: `Imported ${displayName}`,
+                    });
+                    scheduleBannerDismiss(2800);
+                } else {
+                    setDbImportStatus(null);
                 }
             } catch (err) {
                 console.error('Failed to import shared database:', err);
+                setDbImportStatus({
+                    type: 'error',
+                    text: `Failed to import ${displayName}`,
+                });
+                scheduleBannerDismiss(4000);
             }
         };
 
@@ -294,7 +344,12 @@ export function AppProvider({ children }) {
         };
 
         window.addEventListener('shr-open-db', handleOpenDbEvent);
-        return () => window.removeEventListener('shr-open-db', handleOpenDbEvent);
+        return () => {
+            window.removeEventListener('shr-open-db', handleOpenDbEvent);
+            if (importBannerTimerRef.current) {
+                clearTimeout(importBannerTimerRef.current);
+            }
+        };
     }, []);
 
     useEffect(() => {
@@ -417,8 +472,39 @@ export function AppProvider({ children }) {
                 dbRevision,
                 setDbRevision,
                 bumpDbRevision,
+                isImportingDb: dbImportStatus?.type === 'loading',
             }}>
             {children}
+            {dbImportStatus && (
+                <div
+                    role="status"
+                    aria-live="polite"
+                    style={{
+                        position: 'fixed',
+                        left: '50%',
+                        bottom: topSpaceEnabled ? 64 : 20,
+                        transform: 'translateX(-50%)',
+                        zIndex: 9999,
+                        pointerEvents: 'none',
+                        padding: '10px 16px',
+                        borderRadius: 999,
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-primary)',
+                        border:
+                            dbImportStatus.type === 'error'
+                                ? '1px solid #ef4444'
+                                : '1px solid var(--accent-color)',
+                        boxShadow: '0 6px 20px rgba(0, 0, 0, 0.28)',
+                        fontSize: '0.88rem',
+                        fontWeight: 600,
+                        maxWidth: '90vw',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                    }}>
+                    {dbImportStatus.text}
+                </div>
+            )}
         </AppContext.Provider>
     );
 }
