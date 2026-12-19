@@ -1,6 +1,6 @@
 /**
  * @file src/screens/SettingsScreen.jsx
- * @version 3.15.1
+ * @version 3.15.2
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
@@ -27,7 +27,7 @@ import { FREEZE_CHORDS_STORAGE_KEY } from '../shared/storageKeys';
 import { COLOR_THEMES } from '../shared/songSchema.js';
 import pkg from '../../package.json';
 
-export const __version__ = '3.15.1';
+export const __version__ = '3.15.2';
 
 function formatLayerSubtitle(layer, hideCrawlerTabsEnabled) {
     const hasFilteredSongs =
@@ -537,7 +537,7 @@ export default function SettingsScreen({ onBack }) {
                             ref={fileInputRef}
                             type="file"
                             multiple
-                            accept=".db,.sqlite,.sqlite3"
+                            accept=".db,.db.gz,.gz,.sqlite,.sqlite3,application/gzip,application/x-gzip"
                             style={{ display: 'none' }}
                             onChange={handleFileUpload}
                         />

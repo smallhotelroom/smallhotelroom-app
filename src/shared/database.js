@@ -1,6 +1,6 @@
 /**
  * @file src/shared/database.js
- * @version 4.1.1
+ * @version 4.2.0
  */
 import * as sqlJsModule from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
@@ -20,7 +20,7 @@ import {
     PLAYLIST_ORDER_STORAGE_KEY,
 } from './storageKeys';
 
-export const __version__ = '4.1.1';
+export const __version__ = '4.2.0';
 
 const initSqlJs = sqlJsModule.default || sqlJsModule;
 
@@ -33,6 +33,8 @@ const IDB_KEY_ACTIVE_LABEL = 'db_active_label_v1';
 export const PERSONAL_LAYER_ID = 'user-my-songbook';
 export const PERSONAL_LAYER_NAME = 'My Songbook';
 
+const SQLITE_HEADER_MAGIC = 'SQLite format 3\0';
+
 let sqlPromise = null;
 let dbInstance = null;
 let initPromise = null;
@@ -41,6 +43,47 @@ let cachedDefaultBytes = null;
 // Synchronous caches kept in sync with the active layer stack
 let cachedBuiltinPlaylistNorms = new Set();
 let cachedEditablePlaylists = [];
+
+function isGzipBytes(bytes) {
+    return (
+        bytes instanceof Uint8Array &&
+        bytes.length >= 2 &&
+        bytes[0] === 0x1f &&
+        bytes[1] === 0x8b
+    );
+}
+
+function isSqliteBytes(bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.length < SQLITE_HEADER_MAGIC.length) {
+        return false;
+    }
+    for (let i = 0; i < SQLITE_HEADER_MAGIC.length; i++) {
+        if (bytes[i] !== SQLITE_HEADER_MAGIC.charCodeAt(i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+async function decompressGzipStream(readableStream) {
+    if (typeof DecompressionStream === 'undefined') {
+        throw new Error(
+            'This browser/WebView does not support native gzip decompression (DecompressionStream).'
+        );
+    }
+    const ds = new DecompressionStream('gzip');
+    const decompressedStream = readableStream.pipeThrough(ds);
+    const buffer = await new Response(decompressedStream).arrayBuffer();
+    return new Uint8Array(buffer);
+}
+
+async function maybeGunzipBytes(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (!isGzipBytes(u8)) {
+        return u8;
+    }
+    return await decompressGzipStream(new Blob([u8]).stream());
+}
 
 // Pure-JS SHA-256 fallback (used only when Web Crypto `crypto.subtle` is unavailable, e.g. HTTP LAN)
 const SHA256_K = [
@@ -1657,25 +1700,47 @@ async function fetchDefaultDbBytes() {
     if (cachedDefaultBytes) {
         return cachedDefaultBytes;
     }
-    const response = await fetch('/songs.db');
-    if (!response.ok) {
-        throw new Error(`Failed to load /songs.db: ${response.statusText}`);
+    const candidates = ['/songs.db.gz', '/songs.db'];
+    let lastError = null;
+    for (const url of candidates) {
+        try {
+            const response = await fetch(url);
+            if (!response.ok) {
+                lastError = new Error(`Failed to load ${url}: ${response.statusText}`);
+                continue;
+            }
+            const buffer = await response.arrayBuffer();
+            const rawBytes = await maybeGunzipBytes(new Uint8Array(buffer));
+            if (!isSqliteBytes(rawBytes)) {
+                lastError = new Error(`${url} did not return a valid SQLite database`);
+                continue;
+            }
+            cachedDefaultBytes = rawBytes;
+            return cachedDefaultBytes;
+        } catch (err) {
+            lastError = err;
+        }
     }
-    const buffer = await response.arrayBuffer();
-    cachedDefaultBytes = new Uint8Array(buffer);
-    return cachedDefaultBytes;
+    throw lastError || new Error('Failed to load built-in database (/songs.db.gz or /songs.db)');
 }
 
-function ensureSchemaColumns(db) {
-    if (!db) return db;
+function hasCurrentSchemaVersion(db) {
+    if (!db) return false;
     try {
         const stmt = db.prepare("SELECT value FROM meta WHERE key = 'schema_version';");
         const isCurrent = stmt.step() && stmt.getAsObject().value === DB_SCHEMA_VERSION;
         stmt.free();
-        if (isCurrent) {
-            return db;
-        }
-    } catch {}
+        return isCurrent;
+    } catch {
+        return false;
+    }
+}
+
+function ensureSchemaColumns(db) {
+    if (!db) return db;
+    if (hasCurrentSchemaVersion(db)) {
+        return db;
+    }
 
     db.run('BEGIN TRANSACTION;');
     try {
@@ -1856,10 +1921,11 @@ export async function initDatabase(customUint8Array = null) {
     const SQL = await getSqlEngine();
 
     if (customUint8Array) {
+        const rawBytes = await maybeGunzipBytes(customUint8Array);
         if (dbInstance) {
             dbInstance.close();
         }
-        dbInstance = ensureSchemaColumns(new SQL.Database(customUint8Array));
+        dbInstance = ensureSchemaColumns(new SQL.Database(rawBytes));
         return dbInstance;
     }
 
@@ -1912,22 +1978,40 @@ export async function initDatabase(customUint8Array = null) {
 }
 
 export async function loadExternalDatabaseBytes(bytes, fileName = 'shared-pack.db') {
+    const rawBytes = await maybeGunzipBytes(bytes);
+    if (!isSqliteBytes(rawBytes)) {
+        throw new Error(`"${fileName}" is not a valid SQLite database file.`);
+    }
+
+    const normalizedName = String(fileName || 'shared-pack.db').replace(/\.gz$/i, '');
     const SQL = await getSqlEngine();
-    const testDb = ensureSchemaColumns(new SQL.Database(bytes));
-    const stats = inspectDatabase(testDb, fileName);
-    const playlistNames = getDbPlaylistNames(testDb);
-    const upgradedBytes = testDb.export();
-    testDb.close();
+    const testDb = new SQL.Database(rawBytes);
+    let stats;
+    let playlistNames;
+    let upgradedBytes;
+    try {
+        const alreadyCurrent = hasCurrentSchemaVersion(testDb);
+        if (!alreadyCurrent) {
+            ensureSchemaColumns(testDb);
+        }
+        stats = inspectDatabase(testDb, normalizedName);
+        playlistNames = getDbPlaylistNames(testDb);
+        upgradedBytes = alreadyCurrent ? rawBytes : testDb.export();
+    } finally {
+        testDb.close();
+    }
 
     const stack = await getDatabaseLayerStack();
-    const existingIdx = stack.findIndex((l) => !l.builtin && l.name === fileName);
+    const existingIdx = stack.findIndex(
+        (l) => !l.builtin && l.name.replace(/\.gz$/i, '') === normalizedName
+    );
 
     const layerEntry = {
         id:
             existingIdx !== -1
                 ? stack[existingIdx].id
                 : `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: fileName,
+        name: normalizedName,
         builtin: false,
         enabled: true,
         songCount: stats.songCount,
@@ -1953,8 +2037,15 @@ export async function loadExternalDatabaseBytes(bytes, fileName = 'shared-pack.d
 }
 
 export async function loadExternalDatabaseFile(file) {
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
+    const headBuf = await file.slice(0, 2).arrayBuffer();
+    const head = new Uint8Array(headBuf);
+    let bytes;
+    if (isGzipBytes(head) && typeof file.stream === 'function') {
+        bytes = await decompressGzipStream(file.stream());
+    } else {
+        const buffer = await file.arrayBuffer();
+        bytes = await maybeGunzipBytes(new Uint8Array(buffer));
+    }
     return await loadExternalDatabaseBytes(bytes, file.name);
 }
 

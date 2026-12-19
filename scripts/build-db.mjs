@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
  * @file scripts/build-db.mjs
- * @version 5.7.0
+ * @version 5.8.0
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import initSqlJs from 'sql.js';
@@ -24,11 +25,25 @@ import {
 import { parseShrConfigYaml } from '../src/shared/shrConfig.js';
 import { hasCrawlerSongAndChords } from '../src/shared/crawlerTransposer.js';
 
-export const __version__ = '5.7.0';
+export const __version__ = '5.8.0';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
+
+function ensureGzPath(relPath) {
+    if (!relPath) {
+        return null;
+    }
+    return relPath.endsWith('.gz') ? relPath : `${relPath}.gz`;
+}
+
+function formatByteSize(byteLength) {
+    if (byteLength >= 1024 * 1024) {
+        return `${(byteLength / (1024 * 1024)).toFixed(2)} MB`;
+    }
+    return `${(byteLength / 1024).toFixed(1)} KB`;
+}
 
 function getGitShortCommit() {
     try {
@@ -901,15 +916,25 @@ function buildLayerDatabase(
         return null;
     }
 
+    try {
+        db.run('VACUUM;');
+    } catch (err) {
+        console.warn(`⚠️  VACUUM skipped for layer '${layerConfig.id}':`, err.message || err);
+    }
+
     const exportedBytes = db.export();
+    const gzippedBytes = zlib.gzipSync(Buffer.from(exportedBytes), { level: 9 });
     const writeTarget = (relPath) => {
-        if (!relPath) {
+        const gzRelPath = ensureGzPath(relPath);
+        if (!gzRelPath) {
             return;
         }
-        const fullOut = path.resolve(ROOT_DIR, relPath);
+        const fullOut = path.resolve(ROOT_DIR, gzRelPath);
         fs.mkdirSync(path.dirname(fullOut), { recursive: true });
-        fs.writeFileSync(fullOut, Buffer.from(exportedBytes));
-        console.log(`✅ Wrote ${relPath} (${insertedSongsCount} songs)`);
+        fs.writeFileSync(fullOut, gzippedBytes);
+        console.log(
+            `✅ Wrote ${gzRelPath} (${insertedSongsCount} songs, ${formatByteSize(gzippedBytes.length)} gz / ${formatByteSize(exportedBytes.length)} raw)`
+        );
     };
 
     writeTarget(layerConfig.output);
@@ -936,7 +961,7 @@ async function main() {
         }
 
         const folderName = path.basename(resolvedInput);
-        const outputPath = outputArg || path.join('dist-dbs', `songs-${folderName}.db`);
+        const outputPath = outputArg || path.join('dist-dbs', `songs-${folderName}.db.gz`);
 
         const SQL = await initSqlJs();
         const customLayer = {
@@ -1040,13 +1065,22 @@ async function main() {
         });
         mergedDb.run('COMMIT;');
 
+        try {
+            mergedDb.run('VACUUM;');
+        } catch (err) {
+            console.warn('⚠️  VACUUM skipped for merged database:', err.message || err);
+        }
+
         const totalSongs = queryAll(mergedDb, 'SELECT COUNT(*) AS c FROM songs;')[0].c;
         const totalBands = queryAll(mergedDb, 'SELECT COUNT(*) AS c FROM bands;')[0].c;
-        const fullMergedPath = path.resolve(ROOT_DIR, config.merged_output);
+        const mergedRawBytes = mergedDb.export();
+        const mergedGzBytes = zlib.gzipSync(Buffer.from(mergedRawBytes), { level: 9 });
+        const mergedOutRel = ensureGzPath(config.merged_output);
+        const fullMergedPath = path.resolve(ROOT_DIR, mergedOutRel);
         fs.mkdirSync(path.dirname(fullMergedPath), { recursive: true });
-        fs.writeFileSync(fullMergedPath, Buffer.from(mergedDb.export()));
+        fs.writeFileSync(fullMergedPath, mergedGzBytes);
         console.log(
-            `✅ Wrote merged database ${config.merged_output} (${totalSongs} unique songs across ${totalBands} bands)`
+            `✅ Wrote merged database ${mergedOutRel} (${totalSongs} unique songs across ${totalBands} bands, ${formatByteSize(mergedGzBytes.length)} gz / ${formatByteSize(mergedRawBytes.length)} raw)`
         );
         mergedDb.close();
     }
