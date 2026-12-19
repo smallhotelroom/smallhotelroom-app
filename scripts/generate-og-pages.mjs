@@ -1,8 +1,8 @@
 /**
  * @file scripts/generate-og-pages.mjs
- * @version 1.0.0
- * Post-build script for GitHub Pages that reads public/songs.db and generates
- * static HTML entry points with Open Graph / Twitter Card meta tags for:
+ * @version 1.1.0
+ * Post-build script for GitHub Pages that reads public/songs.db.gz (or public/songs.db)
+ * and generates static HTML entry points with Open Graph / Twitter Card meta tags for:
  *   - /song/<content_hash>/index.html
  *   - /metronome/index.html
  *   - /tuner/index.html
@@ -11,15 +11,36 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import initSqlJs from 'sql.js';
 
-export const __version__ = '1.0.0';
+export const __version__ = '1.1.0';
 
 const SITE_ORIGIN = 'https://app.smallhotelroom.com';
 const SITE_NAME = 'Small Hotel Room';
 const DIST_DIR = path.resolve('dist');
-const DB_PATH = path.resolve('public/songs.db');
+const DB_CANDIDATES = [
+    path.resolve('public/songs.db.gz'),
+    path.resolve('public/songs.db'),
+];
 const INDEX_HTML_PATH = path.join(DIST_DIR, 'index.html');
+
+function resolveDbPath() {
+    for (const candidate of DB_CANDIDATES) {
+        if (fs.existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
+function readSqliteBytes(filePath) {
+    const raw = fs.readFileSync(filePath);
+    if (raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b) {
+        return zlib.gunzipSync(raw);
+    }
+    return raw;
+}
 
 function escapeHtml(str) {
     return String(str ?? '')
@@ -76,8 +97,11 @@ async function main() {
     if (!fs.existsSync(INDEX_HTML_PATH)) {
         throw new Error(`Missing ${INDEX_HTML_PATH}. Run "npm run build" first.`);
     }
-    if (!fs.existsSync(DB_PATH)) {
-        throw new Error(`Missing ${DB_PATH}. Run "npm run db:build" first.`);
+    const dbPath = resolveDbPath();
+    if (!dbPath) {
+        throw new Error(
+            `Missing ${DB_CANDIDATES[0]} (or ${DB_CANDIDATES[1]}). Run "npm run db:build" first.`
+        );
     }
 
     const templateHtml = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
@@ -109,9 +133,9 @@ async function main() {
         writePage(route.dir, injectMetaTags(templateHtml, { ...route, imageUrl: ogImageUrl }));
     }
 
-    // 2. Per-song routes from public/songs.db
+    // 2. Per-song routes from public/songs.db.gz (or public/songs.db)
     const SQL = await initSqlJs();
-    const dbBuffer = fs.readFileSync(DB_PATH);
+    const dbBuffer = readSqliteBytes(dbPath);
     const db = new SQL.Database(dbBuffer);
 
     let rows = [];

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
  * @file scripts/build-pdf.mjs
- * @version 3.2.1
- * Builds printable LaTeX/PDF songbooks from Small Hotel Room SQLite databases.
+ * @version 3.2.2
+ * Builds printable LaTeX/PDF songbooks from Small Hotel Room SQLite databases (.db or .db.gz).
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import initSqlJs from 'sql.js';
@@ -21,11 +22,38 @@ import {
 } from '../src/shared/crawlerTransposer.js';
 import { parseSongSections } from '../src/shared/songSections.js';
 
-export const __version__ = '3.2.1';
+export const __version__ = '3.2.2';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
+
+function resolveDatabasePath(rawArg) {
+    const directPath = path.resolve(ROOT_DIR, rawArg);
+    if (fs.existsSync(directPath)) {
+        return directPath;
+    }
+    if (!rawArg.endsWith('.gz')) {
+        const gzPath = path.resolve(ROOT_DIR, `${rawArg}.gz`);
+        if (fs.existsSync(gzPath)) {
+            return gzPath;
+        }
+    } else {
+        const rawPath = path.resolve(ROOT_DIR, rawArg.slice(0, -3));
+        if (fs.existsSync(rawPath)) {
+            return rawPath;
+        }
+    }
+    return directPath;
+}
+
+function readSqliteBytes(filePath) {
+    const raw = fs.readFileSync(filePath);
+    if (raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b) {
+        return zlib.gunzipSync(raw);
+    }
+    return raw;
+}
 
 const LATEX_ESCAPE_MAP = {
     '\\': '\\textbackslash{}',
@@ -346,8 +374,8 @@ async function main() {
           ? true
           : Boolean(pdfCfg.include_translations);
 
-    const dbArg = args.find((a) => !a.startsWith('-')) || pdfCfg.default_db || 'public/songs.db';
-    const dbPath = path.resolve(ROOT_DIR, dbArg);
+    const dbArg = args.find((a) => !a.startsWith('-')) || pdfCfg.default_db || 'public/songs.db.gz';
+    const dbPath = resolveDatabasePath(dbArg);
 
     if (!fs.existsSync(dbPath)) {
         throw new Error(`Database not found at ${dbPath}. Run 'npm run db:build' first.`);
@@ -356,7 +384,7 @@ async function main() {
     const { SYNTAX_PALETTE } = transposerMod;
 
     const SQL = await initSqlJs();
-    const db = new SQL.Database(fs.readFileSync(dbPath));
+    const db = new SQL.Database(readSqliteBytes(dbPath));
 
     const stmt = db.prepare(`
         SELECT songs.*, bands.name AS band_name
