@@ -1,13 +1,25 @@
 /**
  * @file src/main.jsx
- * @version 2.2.0
+ * @version 2.3.0
  */
 import React, { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
 
-export const __version__ = '2.2.0';
+export const __version__ = '2.3.0';
+
+// 0. Optional floating Eruda console for simulator/mobile debug builds.
+// Tree-shaken completely out of production builds unless VITE_DEBUG_CONSOLE=1.
+if (import.meta.env.VITE_DEBUG_CONSOLE === '1') {
+    import('eruda')
+        .then(({ default: eruda }) => {
+            eruda.init();
+        })
+        .catch((err) => {
+            console.warn('Failed to initialize Eruda debug console:', err);
+        });
+}
 
 // 1. Catch fatal module/window errors that happen outside React
 function showFatalErrorOverlay(title, detail) {
