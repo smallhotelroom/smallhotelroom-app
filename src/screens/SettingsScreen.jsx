@@ -1,8 +1,9 @@
 /**
  * @file src/screens/SettingsScreen.jsx
- * @version 3.15.2
+ * @version 3.16.0
  */
 import React, { useContext, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
     ArrowDown,
     ArrowLeft,
@@ -27,7 +28,16 @@ import { FREEZE_CHORDS_STORAGE_KEY } from '../shared/storageKeys';
 import { COLOR_THEMES } from '../shared/songSchema.js';
 import pkg from '../../package.json';
 
-export const __version__ = '3.15.2';
+export const __version__ = '3.16.0';
+
+const isIOS =
+    Capacitor.getPlatform() === 'ios' ||
+    (typeof navigator !== 'undefined' &&
+        (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)));
+
+const DB_FILE_ACCEPT =
+    '.db,.db.gz,.gz,.sqlite,.sqlite3,application/gzip,application/x-gzip';
 
 function formatLayerSubtitle(layer, hideCrawlerTabsEnabled) {
     const hasFilteredSongs =
@@ -537,7 +547,7 @@ export default function SettingsScreen({ onBack }) {
                             ref={fileInputRef}
                             type="file"
                             multiple
-                            accept=".db,.db.gz,.gz,.sqlite,.sqlite3,application/gzip,application/x-gzip"
+                            accept={isIOS ? undefined : DB_FILE_ACCEPT}
                             style={{ display: 'none' }}
                             onChange={handleFileUpload}
                         />
