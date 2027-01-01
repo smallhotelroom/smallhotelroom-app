@@ -1,0 +1,434 @@
+# File: .github/workflows/ios-build.yml
+# Version: 1.0.0
+# Reusable + manual-dispatch iOS build pipeline (single source of truth for iOS CI):
+#   - Manual dispatch defaults to a fast Debug Simulator build + Eruda console + simctl smoke test.
+#   - Called by release.yml to build both the unsigned Release .ipa and the Release universal
+#     iphonesimulator .app.zip (plus smoke test) in a single macOS runner job.
+
+name: iOS Build (IPA & Simulator)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_ipa:
+        description: 'Build unsigned physical-device .ipa archive (slower; off by default for quick simulator debug)'
+        required: false
+        default: false
+        type: boolean
+      build_simulator:
+        description: 'Build universal iOS Simulator .app.zip (Xcode Simulator / Appetize.io)'
+        required: false
+        default: true
+        type: boolean
+      configuration:
+        description: 'Xcode build configuration'
+        required: false
+        default: 'Debug'
+        type: choice
+        options:
+          - Debug
+          - Release
+      enable_eruda:
+        description: 'Include floating Eruda JS/DOM/Network console (VITE_DEBUG_CONSOLE=1)'
+        required: false
+        default: true
+        type: boolean
+      run_smoke_test:
+        description: 'Boot headless iOS Simulator in CI to capture screenshot and logs'
+        required: false
+        default: true
+        type: boolean
+      simulator_device:
+        description: 'Preferred Simulator device name (auto-falls back to newest available iPhone)'
+        required: false
+        default: 'iPhone 16'
+        type: string
+      wait_seconds:
+        description: 'Seconds to wait after launch before capturing screenshot and logs'
+        required: false
+        default: '8'
+        type: string
+
+  workflow_call:
+    inputs:
+      build_ipa:
+        description: 'Build unsigned physical-device .ipa archive'
+        required: false
+        default: true
+        type: boolean
+      build_simulator:
+        description: 'Build universal iOS Simulator .app.zip'
+        required: false
+        default: true
+        type: boolean
+      configuration:
+        description: 'Xcode build configuration (Debug or Release)'
+        required: false
+        default: 'Release'
+        type: string
+      enable_eruda:
+        description: 'Include floating Eruda JS/DOM/Network console (VITE_DEBUG_CONSOLE=1)'
+        required: false
+        default: false
+        type: boolean
+      run_smoke_test:
+        description: 'Boot headless iOS Simulator in CI to capture screenshot and logs'
+        required: false
+        default: true
+        type: boolean
+      simulator_device:
+        description: 'Preferred Simulator device name'
+        required: false
+        default: 'iPhone 16'
+        type: string
+      wait_seconds:
+        description: 'Seconds to wait after launch before capturing screenshot and logs'
+        required: false
+        default: '8'
+        type: string
+      artifact_suffix:
+        description: 'Optional suffix for uploaded artifact names (defaults to run-<run_number>)'
+        required: false
+        default: ''
+        type: string
+    outputs:
+      ipa_artifact_name:
+        description: 'Artifact name containing the unsigned .ipa (if build_ipa is true)'
+        value: ${{ jobs.ios-build.outputs.ipa_artifact_name }}
+      simulator_artifact_name:
+        description: 'Artifact name containing the iOS Simulator .app.zip (if build_simulator is true)'
+        value: ${{ jobs.ios-build.outputs.simulator_artifact_name }}
+
+permissions:
+  contents: read
+
+jobs:
+  ios-build:
+    # Pinned to macos-26 (Xcode 26) so Capacitor 7 stays on a compatible SDK
+    # (Xcode 27+ enforces the UIScene lifecycle, which requires Capacitor 8.5+).
+    runs-on: macos-26
+    outputs:
+      ipa_artifact_name: ${{ steps.meta.outputs.ipa_artifact_name }}
+      simulator_artifact_name: ${{ steps.meta.outputs.simulator_artifact_name }}
+
+    steps:
+      - name: Checkout App Repo into ./app
+        uses: actions/checkout@v4
+        with:
+          path: app
+
+      - name: Checkout smallhotelroom.github.io alongside ./app
+        uses: actions/checkout@v4
+        with:
+          repository: smallhotelroom/smallhotelroom.github.io
+          path: smallhotelroom.github.io
+
+      - name: Checkout cancionesdejuan.github.io alongside ./app
+        uses: actions/checkout@v4
+        with:
+          repository: cancionesdejuan/cancionesdejuan.github.io
+          path: cancionesdejuan/cancionesdejuan.github.io
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Resolve Build Metadata
+        id: meta
+        working-directory: ./app
+        env:
+          INPUT_BUILD_IPA: ${{ inputs.build_ipa }}
+          INPUT_BUILD_SIM: ${{ inputs.build_simulator }}
+          INPUT_SUFFIX: ${{ inputs.artifact_suffix }}
+          INPUT_CONFIG: ${{ inputs.configuration }}
+        run: |
+          set -euo pipefail
+
+          if [ "${INPUT_BUILD_IPA}" != "true" ] && [ "${INPUT_BUILD_SIM}" != "true" ]; then
+            echo "::error::Enable at least one of build_ipa or build_simulator."
+            exit 1
+          fi
+
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          CF_SHORT_VERSION="${PKG_VERSION%%-*}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ARTIFACT_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            ARTIFACT_VERSION="${PKG_VERSION}"
+          fi
+
+          RAW_SUFFIX="${INPUT_SUFFIX:-run-${GITHUB_RUN_NUMBER}}"
+          SAFE_SUFFIX="$(printf '%s' "${RAW_SUFFIX}" | tr '/\\:*?"<>|' '-')"
+
+          case "${INPUT_CONFIG}" in
+            Debug|Release) BUILD_CONFIG="${INPUT_CONFIG}" ;;
+            *)
+              echo "::error::Invalid configuration '${INPUT_CONFIG}'. Expected Debug or Release."
+              exit 1
+              ;;
+          esac
+
+          echo "cf_short_version=${CF_SHORT_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "artifact_version=${ARTIFACT_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "build_config=${BUILD_CONFIG}" >> "${GITHUB_OUTPUT}"
+          echo "artifact_suffix=${SAFE_SUFFIX}" >> "${GITHUB_OUTPUT}"
+          echo "ipa_artifact_name=ios-ipa-${SAFE_SUFFIX}" >> "${GITHUB_OUTPUT}"
+          echo "simulator_artifact_name=ios-simulator-app-${SAFE_SUFFIX}" >> "${GITHUB_OUTPUT}"
+          echo "smoke_artifact_name=ios-simulator-smoke-test-${SAFE_SUFFIX}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build Web Assets & Sync Capacitor iOS
+        working-directory: ./app
+        env:
+          LANG: en_US.UTF-8
+          VITE_DEBUG_CONSOLE: ${{ inputs.enable_eruda && '1' || '0' }}
+          SHR_OFFICIAL_DIR: ${{ github.workspace }}/smallhotelroom.github.io/src/contents/songs
+          SHR_CANCIONESDEJUAN_DIR: ${{ github.workspace }}/cancionesdejuan/cancionesdejuan.github.io/src/contents/songs
+        run: |
+          echo "VITE_DEBUG_CONSOLE=${VITE_DEBUG_CONSOLE}"
+          npm ci
+          npm run db:build
+          npm run build
+          npx cap sync ios
+
+      - name: Build Unsigned iOS Device Archive & Package IPA
+        id: build_ipa
+        if: ${{ inputs.build_ipa }}
+        working-directory: ./app
+        env:
+          CF_SHORT_VERSION: ${{ steps.meta.outputs.cf_short_version }}
+          ARTIFACT_VERSION: ${{ steps.meta.outputs.artifact_version }}
+          BUILD_CONFIG: ${{ steps.meta.outputs.build_config }}
+        run: |
+          set -euo pipefail
+
+          xcodebuild -version
+
+          ARCHIVE_PATH="${PWD}/build/App.xcarchive"
+          STAGE_DIR="${PWD}/build/ipa-staging"
+          OUT_DIR="${{ github.workspace }}/ipa-artifact"
+          IPA_NAME="Small.Hotel.Room_${ARTIFACT_VERSION}_ios-unsigned.ipa"
+          IPA_PATH="${OUT_DIR}/${IPA_NAME}"
+
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration "${BUILD_CONFIG}" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "${ARCHIVE_PATH}" \
+            MARKETING_VERSION="${CF_SHORT_VERSION}" \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            archive
+
+          APP_PATH="${ARCHIVE_PATH}/Products/Applications/App.app"
+          test -d "${APP_PATH}"
+
+          mkdir -p "${STAGE_DIR}/Payload" "${OUT_DIR}"
+          ditto "${APP_PATH}" "${STAGE_DIR}/Payload/App.app"
+
+          (cd "${STAGE_DIR}" && zip -qry "${IPA_PATH}" Payload)
+          ls -lh "${OUT_DIR}"
+
+          echo "ipa_name=${IPA_NAME}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build Universal iOS Simulator App (.app.zip for Xcode Simulator / Appetize.io)
+        id: build_sim
+        if: ${{ inputs.build_simulator }}
+        working-directory: ./app
+        env:
+          CF_SHORT_VERSION: ${{ steps.meta.outputs.cf_short_version }}
+          ARTIFACT_VERSION: ${{ steps.meta.outputs.artifact_version }}
+          BUILD_CONFIG: ${{ steps.meta.outputs.build_config }}
+        run: |
+          set -euo pipefail
+
+          xcodebuild -version
+
+          DERIVED_DATA="${PWD}/build/sim-derived"
+          APP_OUT_DIR="${{ github.workspace }}/sim-app-artifact"
+          ZIP_NAME="Small.Hotel.Room_${ARTIFACT_VERSION}_ios-simulator.app.zip"
+          ZIP_PATH="${APP_OUT_DIR}/${ZIP_NAME}"
+
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration "${BUILD_CONFIG}" \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "${DERIVED_DATA}" \
+            MARKETING_VERSION="${CF_SHORT_VERSION}" \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+          APP_PATH="${DERIVED_DATA}/Build/Products/${BUILD_CONFIG}-iphonesimulator/App.app"
+          test -d "${APP_PATH}"
+
+          ARCH_INFO="$(lipo -archs "${APP_PATH}/App" 2>/dev/null || file -b "${APP_PATH}/App" | head -n 1)"
+          echo "Binary architectures: ${ARCH_INFO}"
+
+          mkdir -p "${APP_OUT_DIR}"
+          (cd "$(dirname "${APP_PATH}")" && zip -qry --symlinks "${ZIP_PATH}" App.app)
+          ls -lh "${APP_OUT_DIR}"
+
+          echo "app_path=${APP_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "zip_name=${ZIP_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "arch_info=${ARCH_INFO}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run Headless Simulator Smoke Test (Screenshot & Logs)
+        id: smoke_test
+        if: ${{ inputs.build_simulator && inputs.run_smoke_test }}
+        env:
+          APP_PATH: ${{ steps.build_sim.outputs.app_path }}
+          PREFERRED_DEVICE: ${{ inputs.simulator_device }}
+          WAIT_SECONDS: ${{ inputs.wait_seconds }}
+          SMOKE_DIR: ${{ github.workspace }}/sim-smoke-artifact
+        run: |
+          set -euo pipefail
+          mkdir -p "${SMOKE_DIR}"
+
+          # Resolve preferred iPhone simulator UDID, falling back to the newest available iPhone
+          SIM_SELECTION="$(xcrun simctl list devices available -j | node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            const preferred = (process.env.PREFERRED_DEVICE || "").trim().toLowerCase();
+            const runtimes = Object.entries(data.devices || {})
+              .filter(([rt]) => rt.includes("SimRuntime.iOS-"))
+              .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }));
+
+            const candidates = [];
+            for (const [runtime, devices] of runtimes) {
+              for (const d of devices) {
+                if (d.isAvailable && /iPhone/i.test(d.name)) {
+                  candidates.push({ runtime, name: d.name, udid: d.udid });
+                }
+              }
+            }
+            if (candidates.length === 0) {
+              console.error("No available iOS iPhone simulator found.");
+              process.exit(1);
+            }
+            const pick =
+              candidates.find((c) => c.name.toLowerCase() === preferred) ||
+              candidates.find((c) => preferred && c.name.toLowerCase().includes(preferred)) ||
+              candidates[0];
+            console.log(`${pick.udid}|${pick.name}|${pick.runtime}`);
+          ')"
+
+          IFS='|' read -r SIM_UDID SIM_NAME SIM_RUNTIME <<< "${SIM_SELECTION}"
+          echo "Using Simulator: ${SIM_NAME} (${SIM_RUNTIME}) [${SIM_UDID}]"
+
+          # Clamp wait_seconds to a safe integer
+          WAIT_SECS="$(node -e '
+            const n = parseInt(process.env.WAIT_SECONDS || "8", 10);
+            console.log(Number.isFinite(n) && n >= 1 && n <= 60 ? n : 8);
+          ')"
+
+          LAUNCH_WRAPPER_PID=""
+          cleanup() {
+            if [ -n "${LAUNCH_WRAPPER_PID}" ]; then
+              kill "${LAUNCH_WRAPPER_PID}" >/dev/null 2>&1 || true
+            fi
+            xcrun simctl shutdown "${SIM_UDID}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          xcrun simctl boot "${SIM_UDID}" || true
+          xcrun simctl bootstatus "${SIM_UDID}" -b
+          xcrun simctl install "${SIM_UDID}" "${APP_PATH}"
+
+          CONSOLE_LOG="${SMOKE_DIR}/app-console.log"
+          xcrun simctl launch --console "${SIM_UDID}" com.smallhotelroom.app > "${CONSOLE_LOG}" 2>&1 &
+          LAUNCH_WRAPPER_PID=$!
+
+          sleep "${WAIT_SECS}"
+
+          APP_PID="$(awk '/com\.smallhotelroom\.app:/ {print $2; exit}' "${CONSOLE_LOG}" || true)"
+          echo "Detected app PID: ${APP_PID:-unknown}"
+
+          APP_STATUS="running"
+          if [ -z "${APP_PID}" ] || ! ps -p "${APP_PID}" >/dev/null 2>&1; then
+            APP_STATUS="exited_early"
+            echo "::warning::App process (${APP_PID:-unknown}) was not running after ${WAIT_SECS}s. Check smoke-test logs and crash reports."
+          fi
+
+          xcrun simctl io "${SIM_UDID}" screenshot "${SMOKE_DIR}/screenshot-portrait.png"
+
+          xcrun simctl spawn "${SIM_UDID}" log show --last 3m --style compact \
+            --predicate 'process == "App" OR subsystem CONTAINS[c] "capacitor" OR subsystem CONTAINS[c] "smallhotelroom"' \
+            > "${SMOKE_DIR}/simulator-system.log" 2>&1 || true
+
+          if ls "${HOME}/Library/Logs/DiagnosticReports"/App* >/dev/null 2>&1; then
+            mkdir -p "${SMOKE_DIR}/crashes"
+            cp "${HOME}/Library/Logs/DiagnosticReports"/App* "${SMOKE_DIR}/crashes/" || true
+          fi
+
+          ls -lh "${SMOKE_DIR}"
+
+          echo "sim_name=${SIM_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "sim_runtime=${SIM_RUNTIME}" >> "${GITHUB_OUTPUT}"
+          echo "app_status=${APP_STATUS}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Unsigned iOS IPA Artifact
+        if: ${{ !cancelled() && steps.build_ipa.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.ipa_artifact_name }}
+          path: ipa-artifact/*.ipa
+          if-no-files-found: error
+
+      - name: Upload iOS Simulator App Artifact
+        if: ${{ !cancelled() && steps.build_sim.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.simulator_artifact_name }}
+          path: sim-app-artifact/*.zip
+          if-no-files-found: error
+
+      - name: Upload Simulator Smoke Test Artifact (Screenshot & Logs)
+        if: ${{ !cancelled() && inputs.build_simulator && inputs.run_smoke_test }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.smoke_artifact_name }}
+          path: sim-smoke-artifact/**
+          if-no-files-found: warn
+
+      - name: Write Job Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## iOS Build Summary"
+            echo ""
+            echo "- **Configuration:** \`${{ steps.meta.outputs.build_config }}\`"
+            echo "- **Eruda Debug Console:** \`${{ inputs.enable_eruda }}\`"
+            if [ "${{ inputs.build_ipa }}" = "true" ]; then
+              echo "- **Unsigned Device IPA:** \`${{ steps.build_ipa.outputs.ipa_name }}\` (artifact: \`${{ steps.meta.outputs.ipa_artifact_name }}\`)"
+            fi
+            if [ "${{ inputs.build_simulator }}" = "true" ]; then
+              echo "- **Simulator App Zip:** \`${{ steps.build_sim.outputs.zip_name }}\` (artifact: \`${{ steps.meta.outputs.simulator_artifact_name }}\`)"
+              echo "- **Simulator Binary Architectures:** \`${{ steps.build_sim.outputs.arch_info }}\`"
+            fi
+            if [ "${{ inputs.build_simulator && inputs.run_smoke_test }}" = "true" ]; then
+              echo "- **Smoke-Test Device:** \`${{ steps.smoke_test.outputs.sim_name }}\` (\`${{ steps.smoke_test.outputs.sim_runtime }}\`)"
+              echo "- **Process Status after ${{ inputs.wait_seconds }}s:** \`${{ steps.smoke_test.outputs.app_status }}\`"
+            fi
+            if [ "${{ inputs.build_simulator }}" = "true" ]; then
+              echo ""
+              echo "### How to run interactively in your browser (Appetize.io)"
+              echo "1. Download the **\`${{ steps.meta.outputs.simulator_artifact_name }}\`** artifact and unzip it once to extract \`${{ steps.build_sim.outputs.zip_name }}\`."
+              echo "2. Upload \`${{ steps.build_sim.outputs.zip_name }}\` to [Appetize.io](https://appetize.io/upload) (choose **iOS**)."
+              if [ "${{ inputs.enable_eruda }}" = "true" ]; then
+                echo "3. Tap the floating Eruda button in the bottom-right corner of the app to inspect JS console logs, DOM, network requests, and storage."
+              fi
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"

@@ -1,8 +1,9 @@
 # File: .github/workflows/release.yml
-# Version: 1.2.0
+# Version: 1.3.0
 # Unified release pipeline: builds Desktop (Windows, macOS Universal, Linux), Android APK,
-# and unsigned iOS IPA in parallel on version tags (v*.*.*) or manual dispatch, then attaches
-# mobile artifacts to a single shared draft GitHub Release created upfront.
+# and iOS (unsigned device IPA + universal Simulator .app.zip via reusable ios-build.yml)
+# in parallel on version tags (v*.*.*) or manual dispatch, then attaches mobile artifacts
+# to a single shared draft GitHub Release created upfront.
 
 name: Build & Release App (Desktop + Android + iOS)
 
@@ -41,7 +42,10 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: 'Small Hotel Room ${{ github.ref_name }}'
-          body: 'Installers for Windows (.exe), macOS (.dmg), Linux (.deb / .AppImage), Android (.apk), and iOS (unsigned .ipa).'
+          body: |
+            Installers for Windows (.exe), macOS (.dmg), Linux (.deb / .AppImage), Android (.apk), and iOS:
+            - **iOS (physical device sideload):** `*_ios-unsigned.ipa`
+            - **iOS (Xcode Simulator / Appetize.io only — not installable on a physical iPhone):** `*_ios-simulator.app.zip`
           draft: true
           prerelease: false
 
@@ -236,94 +240,14 @@ jobs:
           if-no-files-found: error
 
   build-ios:
-    # Pinned to macos-26 (Xcode 26) so Capacitor 7 stays on a compatible SDK
-    # (Xcode 27+ enforces the UIScene lifecycle, which requires Capacitor 8.5+).
-    runs-on: macos-26
-
-    steps:
-      - name: Checkout App Repo into ./app
-        uses: actions/checkout@v4
-        with:
-          path: app
-
-      - name: Checkout smallhotelroom.github.io alongside ./app
-        uses: actions/checkout@v4
-        with:
-          repository: smallhotelroom/smallhotelroom.github.io
-          path: smallhotelroom.github.io
-
-      - name: Checkout cancionesdejuan.github.io alongside ./app
-        uses: actions/checkout@v4
-        with:
-          repository: cancionesdejuan/cancionesdejuan.github.io
-          path: cancionesdejuan/cancionesdejuan.github.io
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-          cache-dependency-path: app/package-lock.json
-
-      - name: Build Web Assets & Sync Capacitor iOS
-        working-directory: ./app
-        env:
-          LANG: en_US.UTF-8
-          SHR_OFFICIAL_DIR: ${{ github.workspace }}/smallhotelroom.github.io/src/contents/songs
-          SHR_CANCIONESDEJUAN_DIR: ${{ github.workspace }}/cancionesdejuan/cancionesdejuan.github.io/src/contents/songs
-        run: |
-          npm ci
-          npm run db:build
-          npm run build
-          npx cap sync ios
-
-      - name: Build Unsigned iOS Archive & Package IPA
-        working-directory: ./app
-        run: |
-          set -euo pipefail
-
-          xcodebuild -version
-
-          PKG_VERSION="$(node -p "require('./package.json').version")"
-          CF_SHORT_VERSION="${PKG_VERSION%%-*}"
-          RAW_TAG="${GITHUB_REF_NAME:-dev}"
-          ARTIFACT_VERSION="${RAW_TAG#v}"
-
-          ARCHIVE_PATH="${PWD}/build/App.xcarchive"
-          STAGE_DIR="${PWD}/build/ipa-staging"
-          OUT_DIR="${{ github.workspace }}/artifacts"
-          IPA_PATH="${OUT_DIR}/Small.Hotel.Room_${ARTIFACT_VERSION}_ios-unsigned.ipa"
-
-          xcodebuild \
-            -workspace ios/App/App.xcworkspace \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath "${ARCHIVE_PATH}" \
-            MARKETING_VERSION="${CF_SHORT_VERSION}" \
-            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            DEVELOPMENT_TEAM="" \
-            archive
-
-          APP_PATH="${ARCHIVE_PATH}/Products/Applications/App.app"
-          test -d "${APP_PATH}"
-
-          mkdir -p "${STAGE_DIR}/Payload" "${OUT_DIR}"
-          ditto "${APP_PATH}" "${STAGE_DIR}/Payload/App.app"
-
-          (cd "${STAGE_DIR}" && zip -qry "${IPA_PATH}" Payload)
-          ls -lh "${OUT_DIR}"
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-build-${{ github.ref_name }}
-          path: artifacts/*.ipa
-          if-no-files-found: error
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      build_ipa: true
+      build_simulator: true
+      configuration: Release
+      enable_eruda: false
+      run_smoke_test: true
+      artifact_suffix: ${{ github.ref_name }}
 
   attach-mobile-to-release:
     needs: [create-release, build-tauri, build-android, build-ios]
@@ -340,10 +264,16 @@ jobs:
       - name: Download iOS IPA Artifact
         uses: actions/download-artifact@v4
         with:
-          name: ios-build-${{ github.ref_name }}
+          name: ${{ needs.build-ios.outputs.ipa_artifact_name }}
           path: artifacts
 
-      - name: Attach APK & IPA to Draft GitHub Release
+      - name: Download iOS Simulator App Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-ios.outputs.simulator_artifact_name }}
+          path: artifacts
+
+      - name: Attach Mobile Artifacts to Draft GitHub Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -352,4 +282,5 @@ jobs:
           files: |
             artifacts/*.apk
             artifacts/*.ipa
+            artifacts/*_ios-simulator.app.zip
           draft: true
